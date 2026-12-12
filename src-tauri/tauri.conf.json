@@ -44,7 +44,7 @@
       "msi"
     ],
     "icon": [
-      "icons/icon.ico"
+      "icons/knigay.png"
     ],
     "windows": {
       "webviewInstallMode": {
