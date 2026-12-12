@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "identifier": "com.myshelf.app",
   "build": {
-    "frontendDist": "../frontend",
+    "frontendDist": "../frontend/dist",
     "devUrl": null,
     "beforeDevCommand": null,
-    "beforeBuildCommand": null
+    "beforeBuildCommand": "npm --prefix frontend run build"
   },
   "app": {
     "withGlobalTauri": true,
@@ -30,14 +30,22 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPDATA/**", "$APPDATA/cover_cache/**"]
+        "scope": [
+          "$APPDATA/**",
+          "$APPDATA/cover_cache/**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
-    "icon": ["icons/icon.ico"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
