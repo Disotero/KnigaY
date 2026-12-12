@@ -1,7 +1,7 @@
 {
   "name": "myshelf-frontend",
-  "version": "1.0.0",
-  "description": "MyShelf frontend - Tauri 2 + Rust + SQLite application",
+  "version": "1.0.1",
+  "description": "Книгау frontend - Tauri 2 + Rust + SQLite application",
   "type": "module",
   "scripts": {
     "dev": "vite",
