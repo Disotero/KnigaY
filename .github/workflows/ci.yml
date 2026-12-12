@@ -42,11 +42,7 @@ jobs:
           node-version: "20"
           cache: "npm"
 
-      # === 4. Install frontend dependencies ===
-      - name: Install npm dependencies
-        run: npm install
-
-      # === 5. Check frontend syntax ===
+      # === 4. Check frontend syntax (without npm install) ===
       - name: Check frontend JS syntax
         run: node --check frontend/src/api.js && node --check frontend/src/app.js
 
