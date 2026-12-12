@@ -299,18 +299,80 @@ async fn tmdb_search(query: &str, item_type: &str, api_key: &str) -> Result<Vec<
 // Keyless movie/series search via the public Cinemeta catalog.
 #[cfg(feature = "network")]
 async fn cinemeta_search(query: &str, item_type: &str) -> Result<Vec<CatalogItem>> {
-    let url = format!("{CINEMETA_BASE}/catalog/{item_type}/top/search={}.json", urlencode(query));
-    let response: serde_json::Value = http_client()?.get(&url).send().await?.error_for_status()?.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
-    let entries = response.get("metas").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let url = format!(
+        "{CINEMETA_BASE}/catalog/{item_type}/top/search={}.json",
+        urlencode(query)
+    );
+    let response: serde_json::Value = http_client()?
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+    let entries = response
+        .get("metas")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut items = Vec::new();
     for entry in entries.into_iter().take(12) {
-        let title = entry.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-        let id = entry.get("imdb_id").or_else(|| entry.get("id")).and_then(|v| v.as_str()).unwrap_or_default();
-        if title.is_empty() || id.is_empty() { continue; }
-        let year = entry.get("year").and_then(|v| v.as_str()).or_else(|| entry.get("releaseInfo").and_then(|v| v.as_str())).and_then(|v| v.get(..4)).and_then(|v| v.parse::<i64>().ok());
-        let genres = entry.get("genres").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect()).unwrap_or_default();
-        let runtime = entry.get("runtime").and_then(|v| v.as_str()).and_then(parse_runtime);
-        items.push(CatalogItem { title: title.into(), original_title: None, item_type: item_type.into(), year, description: entry.get("description").and_then(|v| v.as_str()).map(str::to_string), cover: entry.get("poster").and_then(|v| v.as_str()).map(str::to_string), genres, runtime, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "cinemeta".into(), provider_id: id.into(), source_url: Some(format!("https://www.imdb.com/title/{id}/")) });
+        let title = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let id = entry
+            .get("imdb_id")
+            .or_else(|| entry.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if title.is_empty() || id.is_empty() {
+            continue;
+        }
+        let year = entry
+            .get("year")
+            .and_then(|v| v.as_str())
+            .or_else(|| entry.get("releaseInfo").and_then(|v| v.as_str()))
+            .and_then(|v| v.get(..4))
+            .and_then(|v| v.parse::<i64>().ok());
+        let genres = entry
+            .get("genres")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let runtime = entry
+            .get("runtime")
+            .and_then(|v| v.as_str())
+            .and_then(parse_runtime);
+        items.push(CatalogItem {
+            title: title.into(),
+            original_title: None,
+            item_type: item_type.into(),
+            year,
+            description: entry
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            cover: entry
+                .get("poster")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            genres,
+            runtime,
+            pages: None,
+            total_chapters: None,
+            total_episodes: None,
+            seasons: None,
+            provider: "cinemeta".into(),
+            provider_id: id.into(),
+            source_url: Some(format!("https://www.imdb.com/title/{id}/")),
+        });
     }
     Ok(items)
 }
@@ -319,42 +381,107 @@ fn parse_runtime(raw: &str) -> Option<i64> {
     let value = raw.trim();
     if let Some((hours, rest)) = value.split_once('h') {
         let h = hours.trim().parse::<i64>().ok()?;
-        let m = rest.trim().trim_end_matches("min").trim().parse::<i64>().unwrap_or(0);
+        let m = rest
+            .trim()
+            .trim_end_matches("min")
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0);
         return Some(h * 60 + m);
     }
-    value.split_whitespace().find_map(|part| part.parse::<i64>().ok())
+    value
+        .split_whitespace()
+        .find_map(|part| part.parse::<i64>().ok())
 }
 
 // Steam Store search is public and does not require a developer key.
 #[cfg(feature = "network")]
 async fn steam_search(query: &str) -> Result<Vec<CatalogItem>> {
-    let url = format!("{STEAM_STORE_BASE}/api/storesearch/?term={}&l=russian&cc=de", urlencode(query));
-    let response: serde_json::Value = http_client()?.get(&url).header("Accept", "application/json").send().await?.error_for_status()?.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
-    let entries = response.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let url = format!(
+        "{STEAM_STORE_BASE}/api/storesearch/?term={}&l=russian&cc=de",
+        urlencode(query)
+    );
+    let response: serde_json::Value = http_client()?
+        .get(&url)
+        .header("Accept", "application/json")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+    let entries = response
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut items = Vec::new();
     for entry in entries.into_iter().take(5) {
-        let id = entry.get("id").and_then(|v| v.as_i64()).map(|v| v.to_string()).unwrap_or_default();
-        let title = entry.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-        if id.is_empty() || title.is_empty() { continue; }
+        let id = entry
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let title = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if id.is_empty() || title.is_empty() {
+            continue;
+        }
         if let Ok(details) = steam_item_by_id(&id).await {
             items.push(details);
         } else {
-            let cover = entry.get("tiny_image").and_then(|v| v.as_str()).map(str::to_string);
-            items.push(CatalogItem { title: title.into(), original_title: None, item_type: "game".into(), year: None, description: None, cover, genres: Vec::new(), runtime: None, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "steam".into(), provider_id: id.clone(), source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")) });
+            let cover = entry
+                .get("tiny_image")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            items.push(CatalogItem {
+                title: title.into(),
+                original_title: None,
+                item_type: "game".into(),
+                year: None,
+                description: None,
+                cover,
+                genres: Vec::new(),
+                runtime: None,
+                pages: None,
+                total_chapters: None,
+                total_episodes: None,
+                seasons: None,
+                provider: "steam".into(),
+                provider_id: id.clone(),
+                source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")),
+            });
         }
     }
     Ok(items)
 }
+
 fn extract_steam_app_id(query: &str) -> Option<String> {
     let start = query.find("/app/")? + 5;
-    let digits: String = query[start..].chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() { None } else { Some(digits) }
+    let digits: String = query[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        None
+    } else {
+        Some(digits)
+    }
 }
 
 fn extract_imdb_id(query: &str) -> Option<String> {
     let start = query.find("tt")?;
-    let digits = query[start + 2..].chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits < 5 { None } else { Some(query[start..start + 2 + digits].to_string()) }
+    let digits = query[start + 2..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    if digits < 5 {
+        None
+    } else {
+        Some(query[start..start + 2 + digits].to_string())
+    }
 }
 
 #[cfg(feature = "network")]
@@ -362,14 +489,62 @@ async fn cinemeta_item_by_imdb(id: &str) -> Result<CatalogItem> {
     for kind in ["movie", "series"] {
         let url = format!("{CINEMETA_BASE}/meta/{kind}/{id}.json");
         let response = http_client()?.get(&url).send().await?;
-        if !response.status().is_success() { continue; }
-        let body: serde_json::Value = response.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+        if !response.status().is_success() {
+            continue;
+        }
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
         if let Some(meta) = body.get("meta") {
-            let title = meta.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-            if title.is_empty() { continue; }
-            let year = meta.get("year").and_then(|v| v.as_str()).and_then(|v| v.get(..4)).and_then(|v| v.parse::<i64>().ok());
-            let genres = meta.get("genres").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect()).unwrap_or_default();
-            return Ok(CatalogItem { title: title.into(), original_title: None, item_type: kind.into(), year, description: meta.get("description").and_then(|v| v.as_str()).map(str::to_string), cover: meta.get("poster").and_then(|v| v.as_str()).map(str::to_string), genres, runtime: meta.get("runtime").and_then(|v| v.as_str()).and_then(parse_runtime), pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "cinemeta".into(), provider_id: id.into(), source_url: Some(format!("https://www.imdb.com/title/{id}/")) });
+            let title = meta
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if title.is_empty() {
+                continue;
+            }
+            let year = meta
+                .get("year")
+                .and_then(|v| v.as_str())
+                .and_then(|v| v.get(..4))
+                .and_then(|v| v.parse::<i64>().ok());
+            let genres = meta
+                .get("genres")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Ok(CatalogItem {
+                title: title.into(),
+                original_title: None,
+                item_type: kind.into(),
+                year,
+                description: meta
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                cover: meta
+                    .get("poster")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                genres,
+                runtime: meta
+                    .get("runtime")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_runtime),
+                pages: None,
+                total_chapters: None,
+                total_episodes: None,
+                seasons: None,
+                provider: "cinemeta".into(),
+                provider_id: id.into(),
+                source_url: Some(format!("https://www.imdb.com/title/{id}/")),
+            });
         }
     }
     Err(MyShelfError::Catalog("Карточка IMDb не найдена".into()))
