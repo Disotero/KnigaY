@@ -1,0 +1,943 @@
+//! Слой доступа к данным: media_items, user_actions, preferences, catalog_cache.
+//! Транзакционные пользовательские операции (оценка, статусы, прогресс,
+//! действия) живут в `actions.rs`; здесь — базовый CRUD и чтение.
+
+use crate::dto::*;
+use crate::error::{MyShelfError, Result};
+use chrono::Utc;
+use rusqlite::{params, Connection, Row};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub struct Repository {
+    conn: Connection,
+}
+
+fn now() -> String {
+    Utc::now().to_rfc3339()
+}
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Генератор ID действий/записей; публичен для actions.rs и событий.
+pub fn new_id(prefix: &str) -> String {
+    let nanos = Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64;
+    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id() as u64;
+    format!("{prefix}_{:016x}", nanos ^ (seq << 32) ^ (pid << 48))
+}
+
+const SELECT_ITEM_COLUMNS: &str = "id, title, original_title, item_type, year, description, cover,
+    genres, status, priority, rating, rating_note, runtime, pages, total_chapters,
+    total_episodes, seasons, progress, source, external_provider, external_id,
+    source_url, tags, added_at, updated_at, completed_at, snoozed_until";
+
+fn row_to_item(row: &Row) -> rusqlite::Result<MediaItem> {
+    let genres: String = row.get("genres")?;
+    let tags: String = row.get("tags")?;
+    let progress: Option<String> = row.get("progress")?;
+    Ok(MediaItem {
+        id: row.get("id")?,
+        title: row.get("title")?,
+        original_title: row.get("original_title")?,
+        item_type: row.get("item_type")?,
+        year: row.get("year")?,
+        description: row.get("description")?,
+        cover: row.get("cover")?,
+        genres: serde_json::from_str(&genres).unwrap_or_default(),
+        status: row.get("status")?,
+        priority: row.get("priority")?,
+        rating: row.get("rating")?,
+        rating_note: row.get("rating_note")?,
+        runtime: row.get("runtime")?,
+        pages: row.get("pages")?,
+        total_chapters: row.get("total_chapters")?,
+        total_episodes: row.get("total_episodes")?,
+        seasons: row.get("seasons")?,
+        progress: progress.and_then(|p| serde_json::from_str(&p).ok()),
+        source: row.get("source")?,
+        external_provider: row.get("external_provider")?,
+        external_id: row.get("external_id")?,
+        source_url: row.get("source_url")?,
+        tags: serde_json::from_str(&tags).unwrap_or_default(),
+        added_at: row.get("added_at")?,
+        updated_at: row.get("updated_at")?,
+        completed_at: row.get("completed_at")?,
+        snoozed_until: row.get("snoozed_until")?,
+        recommendation_score: None,
+        reason: None,
+    })
+}
+
+impl Repository {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        crate::migrations::run(&conn)?;
+        Ok(Repository { conn })
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    // ---- media_items ----
+
+    pub fn create_item(&self, payload: &ItemPayload) -> Result<MediaItem> {
+        let title = payload
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| MyShelfError::Validation("Название обязательно".into()))?;
+        validate_title(title)?;
+        let item_type = payload
+            .item_type
+            .as_deref()
+            .ok_or_else(|| MyShelfError::Validation("Тип произведения обязателен".into()))?;
+        if !is_valid_item_type(item_type) {
+            return Err(MyShelfError::Validation(format!(
+                "Неизвестный тип произведения: {item_type}"
+            )));
+        }
+        let status = payload.status.as_deref().unwrap_or("want");
+        validate_status(status)?;
+        validate_priority(payload.priority)?;
+        if let Some(Some(year)) = payload.year {
+            validate_year(year)?;
+        }
+        if let Some(Some(runtime)) = payload.runtime {
+            validate_runtime(runtime)?;
+        }
+        if let Some(progress) = &payload.progress {
+            validate_progress(item_type, progress)?;
+        }
+        let tags = crate::tags::normalize_tags(payload.tags.as_deref().unwrap_or_default())?;
+
+        let item = MediaItem {
+            id: new_id("item"),
+            title: title.to_string(),
+            original_title: flatten(&payload.original_title),
+            item_type: item_type.to_string(),
+            year: flatten(&payload.year),
+            description: flatten(&payload.description),
+            cover: Some(
+                flatten(&payload.cover)
+                    .filter(|c| !c.trim().is_empty())
+                    .unwrap_or_else(|| "assets/poster-generic.svg".to_string()),
+            ),
+            genres: payload.genres.clone().unwrap_or_default(),
+            status: status.to_string(),
+            priority: payload.priority.unwrap_or(2),
+            rating: None,
+            rating_note: None,
+            runtime: flatten(&payload.runtime),
+            pages: flatten(&payload.pages),
+            total_chapters: flatten(&payload.total_chapters),
+            total_episodes: flatten(&payload.total_episodes),
+            seasons: flatten(&payload.seasons),
+            progress: payload.progress.clone(),
+            source: flatten(&payload.source),
+            external_provider: flatten(&payload.external_provider),
+            external_id: flatten(&payload.external_id),
+            source_url: flatten(&payload.source_url),
+            tags,
+            added_at: now(),
+            updated_at: None,
+            completed_at: None,
+            snoozed_until: flatten(&payload.snoozed_until),
+            recommendation_score: None,
+            reason: None,
+        };
+        self.insert_item(&item)?;
+        Ok(item)
+    }
+
+    fn insert_item(&self, item: &MediaItem) -> Result<()> {
+        let genres = serde_json::to_string(&item.genres)?;
+        let tags = serde_json::to_string(&item.tags)?;
+        let progress = serialize_progress(&item.progress)?;
+        self.conn.execute(
+            "INSERT INTO media_items (id, title, original_title, item_type, year, description,
+             cover, genres, status, priority, rating, rating_note, runtime, pages,
+             total_chapters, total_episodes, seasons, progress, source, external_provider,
+             external_id, source_url, tags, added_at, updated_at, completed_at, snoozed_until)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
+            params![
+                item.id,
+                item.title,
+                item.original_title,
+                item.item_type,
+                item.year,
+                item.description,
+                item.cover,
+                genres,
+                item.status,
+                item.priority,
+                item.rating,
+                item.rating_note,
+                item.runtime,
+                item.pages,
+                item.total_chapters,
+                item.total_episodes,
+                item.seasons,
+                progress,
+                item.source,
+                item.external_provider,
+                item.external_id,
+                item.source_url,
+                tags,
+                item.added_at,
+                item.updated_at,
+                item.completed_at,
+                item.snoozed_until,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_item(&self, id: &str, payload: &ItemPayload) -> Result<MediaItem> {
+        let item = self.get_item(id)?;
+        let mut updated = item.clone();
+
+        if let Some(title) = payload.title.as_deref() {
+            let title = title.trim();
+            validate_title(title)?;
+            updated.title = title.to_string();
+        }
+        if let Some(kind) = payload.item_type.as_deref() {
+            if !is_valid_item_type(kind) {
+                return Err(MyShelfError::Validation(format!(
+                    "Неизвестный тип произведения: {kind}"
+                )));
+            }
+            updated.item_type = kind.to_string();
+        }
+        if let Some(status) = payload.status.as_deref() {
+            validate_status(status)?;
+            updated.status = status.to_string();
+        }
+        validate_priority(payload.priority)?;
+        if let Some(priority) = payload.priority {
+            updated.priority = priority;
+        }
+        if let Some(Some(year)) = payload.year {
+            validate_year(year)?;
+        }
+        if let Some(Some(runtime)) = payload.runtime {
+            validate_runtime(runtime)?;
+        }
+        if let Some(genres) = &payload.genres {
+            updated.genres = genres.clone();
+        }
+        if let Some(tags) = &payload.tags {
+            updated.tags = crate::tags::normalize_tags(tags)?;
+        }
+        if let Some(progress) = &payload.progress {
+            validate_progress(&updated.item_type, progress)?;
+            updated.progress = Some(progress.clone());
+        }
+        if payload.original_title.is_some() {
+            updated.original_title = flatten(&payload.original_title);
+        }
+        if payload.year.is_some() {
+            updated.year = flatten(&payload.year);
+        }
+        if payload.description.is_some() {
+            updated.description = flatten(&payload.description);
+        }
+        if payload.cover.is_some() {
+            updated.cover = Some(
+                flatten(&payload.cover)
+                    .filter(|c| !c.trim().is_empty())
+                    .unwrap_or_else(|| "assets/poster-generic.svg".to_string()),
+            );
+        }
+        if payload.runtime.is_some() {
+            updated.runtime = flatten(&payload.runtime);
+        }
+        if payload.pages.is_some() {
+            updated.pages = flatten(&payload.pages);
+        }
+        if payload.total_chapters.is_some() {
+            updated.total_chapters = flatten(&payload.total_chapters);
+        }
+        if payload.total_episodes.is_some() {
+            updated.total_episodes = flatten(&payload.total_episodes);
+        }
+        if payload.seasons.is_some() {
+            updated.seasons = flatten(&payload.seasons);
+        }
+        if payload.source.is_some() {
+            updated.source = flatten(&payload.source);
+        }
+        if payload.external_provider.is_some() {
+            updated.external_provider = flatten(&payload.external_provider);
+        }
+        if payload.external_id.is_some() {
+            updated.external_id = flatten(&payload.external_id);
+        }
+        if payload.source_url.is_some() {
+            updated.source_url = flatten(&payload.source_url);
+        }
+        if payload.snoozed_until.is_some() {
+            updated.snoozed_until = flatten(&payload.snoozed_until);
+        }
+
+        updated.updated_at = Some(now());
+        self.persist_item(&updated)?;
+        Ok(updated)
+    }
+
+    fn persist_item(&self, item: &MediaItem) -> Result<()> {
+        let genres = serde_json::to_string(&item.genres)?;
+        let tags = serde_json::to_string(&item.tags)?;
+        let progress = serialize_progress(&item.progress)?;
+        self.conn.execute(
+            "UPDATE media_items SET title=?2, original_title=?3, item_type=?4, year=?5,
+             description=?6, cover=?7, genres=?8, status=?9, priority=?10, rating=?11,
+             rating_note=?12, runtime=?13, pages=?14, total_chapters=?15, total_episodes=?16,
+             seasons=?17, progress=?18, source=?19, external_provider=?20, external_id=?21,
+             source_url=?22, tags=?23, updated_at=?24, completed_at=?25, snoozed_until=?26
+             WHERE id=?1",
+            params![
+                item.id,
+                item.title,
+                item.original_title,
+                item.item_type,
+                item.year,
+                item.description,
+                item.cover,
+                genres,
+                item.status,
+                item.priority,
+                item.rating,
+                item.rating_note,
+                item.runtime,
+                item.pages,
+                item.total_chapters,
+                item.total_episodes,
+                item.seasons,
+                progress,
+                item.source,
+                item.external_provider,
+                item.external_id,
+                item.source_url,
+                tags,
+                item.updated_at,
+                item.completed_at,
+                item.snoozed_until,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_item(&self, id: &str) -> Result<MediaItem> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {SELECT_ITEM_COLUMNS} FROM media_items WHERE deleted = 0 AND id = ?1"
+                ),
+                params![id],
+                row_to_item,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => MyShelfError::NotFound,
+                other => other.into(),
+            })
+    }
+
+    /// Мягкое удаление: запись исчезает из выдачи и рекомендаций,
+    /// но история действий остаётся целостной.
+    pub fn delete_item(&self, id: &str) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE media_items SET deleted = 1, updated_at = ?2 WHERE id = ?1 AND deleted = 0",
+            params![id, now()],
+        )?;
+        if changed == 0 {
+            return Err(MyShelfError::NotFound);
+        }
+        // Назначения адвента на удалённые записи больше не валидны.
+        tx.execute("DELETE FROM advent_entries WHERE item_id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn list_items(&self, filters: &ItemFilters) -> Result<Vec<MediaItem>> {
+        // SQLite LOWER() сворачивает только ASCII, а названия в библиотеке
+        // часто кириллические. Поэтому текстовый поиск выполняется в Rust
+        // (правильный to_lowercase), а тип/статус фильтруются в SQL.
+        let mut items = self.list_base(filters)?;
+        if let Some(query) = filters
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        {
+            let needle = query.to_lowercase();
+            items.retain(|item| {
+                let haystacks = [
+                    Some(item.title.to_lowercase()),
+                    item.original_title.as_deref().map(|t| t.to_lowercase()),
+                    Some(item.genres.join(" ").to_lowercase()),
+                ];
+                haystacks.iter().flatten().any(|hay| hay.contains(&needle))
+            });
+        }
+        if let Some(limit) = filters.limit {
+            if limit > 0 {
+                items.truncate(limit as usize);
+            }
+        }
+        Ok(items)
+    }
+
+    fn list_base(&self, filters: &ItemFilters) -> Result<Vec<MediaItem>> {
+        let mut sql = format!("SELECT {SELECT_ITEM_COLUMNS} FROM media_items WHERE deleted = 0");
+        let mut where_parts: Vec<String> = Vec::new();
+        let mut bindings: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        if let Some(kind) = filters.item_type.as_deref() {
+            if kind != "all" {
+                where_parts.push(format!("item_type = ?{}", bindings.len() + 1));
+                bindings.push(Box::new(kind.to_string()));
+            }
+        }
+        if let Some(status) = filters.status.as_deref() {
+            if status != "all" {
+                where_parts.push(format!("status = ?{}", bindings.len() + 1));
+                bindings.push(Box::new(status.to_string()));
+            }
+        }
+        if !where_parts.is_empty() {
+            sql.push_str(" AND ");
+            sql.push_str(&where_parts.join(" AND "));
+        }
+        sql.push_str(" ORDER BY added_at DESC");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let binding_refs: Vec<&dyn rusqlite::ToSql> = bindings.iter().map(|b| b.as_ref()).collect();
+        let rows = stmt
+            .query_map(binding_refs.as_slice(), row_to_item)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // ---- статусы ----
+
+    /// Меняет статус без записи действия. Для внутренних нужд (миграции,
+    /// импорт). Пользовательские операции с записью истории — в `actions.rs`:
+    /// `choose_item`, `start_item`, `complete_item`, `snooze_item`.
+    pub fn set_item_status(
+        &self,
+        id: &str,
+        status: &str,
+        extra: Option<&ItemPayload>,
+    ) -> Result<MediaItem> {
+        validate_status(status)?;
+        let tx = self.conn.unchecked_transaction()?;
+        if let Some(extra_payload) = extra {
+            apply_payload_on(&tx, id, extra_payload)?;
+        }
+        let completed_at = if status == "completed" {
+            Some(now())
+        } else {
+            None
+        };
+        tx.execute(
+            "UPDATE media_items SET status = ?2,
+                completed_at = CASE WHEN ?2 = 'completed' THEN COALESCE(?3, completed_at) ELSE NULL END,
+                snoozed_until = CASE WHEN ?2 = 'deferred' THEN snoozed_until ELSE NULL END,
+                updated_at = ?4
+             WHERE id = ?1 AND deleted = 0",
+            params![id, status, completed_at, now()],
+        )?;
+        tx.commit()?;
+        self.get_item(id)
+    }
+
+    // ---- история действий: чтение (запись — actions.rs) ----
+
+    pub fn list_actions(&self, limit: i64) -> Result<Vec<UserAction>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_id, action_type, value_json, created_at
+             FROM user_actions ORDER BY created_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit], action_from_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_actions_for_item(&self, item_id: &str) -> Result<Vec<UserAction>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_id, action_type, value_json, created_at
+             FROM user_actions WHERE item_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![item_id], action_from_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // ---- настройки ----
+
+    pub fn get_preferences(&self) -> Result<Preferences> {
+        let payload: Option<String> = self
+            .conn
+            .query_row("SELECT payload FROM preferences WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => MyShelfError::PreferencesMissing,
+                other => other.into(),
+            })?;
+        serde_json::from_str(&payload.unwrap_or_default())
+            .map_err(|e| MyShelfError::Database(format!("настройки повреждены: {e}")))
+    }
+
+    pub fn save_preferences(&self, prefs: &Preferences) -> Result<()> {
+        let payload = serde_json::to_string(prefs)?;
+        self.conn.execute(
+            "INSERT INTO preferences (id, payload) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
+            params![payload],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_preferences(&self, patch: &serde_json::Value) -> Result<Preferences> {
+        let mut prefs = self.get_preferences()?;
+        if let Some(genres) = patch.get("favoriteGenres").and_then(|v| v.as_array()) {
+            prefs.favorite_genres = genres
+                .iter()
+                .filter_map(|g| g.as_str())
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(types) = patch.get("favoriteTypes").and_then(|v| v.as_array()) {
+            prefs.favorite_types = types
+                .iter()
+                .filter_map(|t| t.as_str())
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(intensity) = patch
+            .get("recommendationIntensity")
+            .and_then(|v| v.as_str())
+        {
+            if !["balanced", "explorer", "favorites"].contains(&intensity) {
+                return Err(MyShelfError::Validation(
+                    "Неизвестный режим рекомендаций".into(),
+                ));
+            }
+            prefs.recommendation_intensity = intensity.to_string();
+        }
+        if let Some(value) = patch.get("useTimeOfDay").and_then(|v| v.as_bool()) {
+            prefs.use_time_of_day = value;
+        }
+        if let Some(value) = patch.get("seasonalCalendar").and_then(|v| v.as_bool()) {
+            prefs.seasonal_calendar = value;
+        }
+        if let Some(days) = patch.get("hideSnoozedDays").and_then(|v| v.as_i64()) {
+            if !(1..=365).contains(&days) {
+                return Err(MyShelfError::Validation(
+                    "Срок откладывания должен быть от 1 до 365 дней".into(),
+                ));
+            }
+            prefs.hide_snoozed_days = days;
+        }
+        self.save_preferences(&prefs)?;
+        Ok(prefs)
+    }
+
+    // ---- кеш каталога ----
+
+    pub fn cache_get(
+        &self,
+        cache_key: &str,
+        max_age_hours: i64,
+    ) -> Result<Option<Vec<CatalogItem>>> {
+        let cutoff = (Utc::now() - chrono::Duration::hours(max_age_hours)).to_rfc3339();
+        let payload: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload FROM catalog_cache
+                 WHERE cache_key = ?1 AND created_at >= ?2",
+                params![cache_key, cutoff],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })?;
+        match payload {
+            Some(json) => {
+                let items: Vec<CatalogItem> = serde_json::from_str(&json)
+                    .map_err(|e| MyShelfError::CatalogParse(e.to_string()))?;
+                Ok(Some(items))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn cache_put(
+        &self,
+        cache_key: &str,
+        query: &str,
+        item_type: Option<&str>,
+        provider: &str,
+        items: &[CatalogItem],
+    ) -> Result<()> {
+        let payload = serde_json::to_string(items)?;
+        self.conn.execute(
+            "INSERT INTO catalog_cache (cache_key, query, item_type, provider, payload, created_at)
+             VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(cache_key) DO UPDATE SET
+                payload = excluded.payload, created_at = excluded.created_at",
+            params![cache_key, query, item_type, provider, payload, now()],
+        )?;
+        Ok(())
+    }
+
+    // ---- статистика ----
+
+    pub fn stats(&self) -> Result<Stats> {
+        let mut stats = Stats::default();
+        let counts: std::collections::BTreeMap<String, i64> = self
+            .conn
+            .prepare("SELECT status, COUNT(*) FROM media_items WHERE deleted = 0 GROUP BY status")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        stats.total = counts.values().sum();
+        stats.want = counts.get("want").copied().unwrap_or(0);
+        stats.in_progress = counts.get("in_progress").copied().unwrap_or(0);
+        stats.paused = counts.get("paused").copied().unwrap_or(0);
+        stats.completed = counts.get("completed").copied().unwrap_or(0);
+        stats.dropped = counts.get("dropped").copied().unwrap_or(0);
+        stats.deferred = counts.get("deferred").copied().unwrap_or(0);
+        stats.completion_percent = if stats.total > 0 {
+            (stats.completed * 100 + stats.total / 2) / stats.total
+        } else {
+            0
+        };
+
+        let mut stmt = self.conn.prepare(
+            "SELECT item_type, COUNT(*) FROM media_items WHERE deleted = 0 GROUP BY item_type",
+        )?;
+        stats.by_type = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+
+        let (rated, average) = self.conn.query_row(
+            "SELECT COUNT(*), AVG(rating) FROM media_items WHERE deleted = 0 AND rating IS NOT NULL",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?)),
+        )?;
+        stats.rated = rated;
+        stats.average_rating = average.map(|v| (v * 10.0).round() / 10.0);
+        Ok(stats)
+    }
+}
+
+/// Валидированное применение payload поверх существующей записи внутри транзакции.
+/// Используется из операций в `actions.rs` и `set_item_status`, чтобы extra
+/// и статус применялись атомарно.
+pub(crate) fn apply_payload_on(conn: &Connection, id: &str, payload: &ItemPayload) -> Result<()> {
+    let repo_view = RepositoryView { conn };
+    let item = repo_view.get_item(id)?;
+    let mut updated = item;
+    apply_fields(&mut updated, payload)?;
+    let genres = serde_json::to_string(&updated.genres)?;
+    let tags = serde_json::to_string(&updated.tags)?;
+    let progress = serialize_progress(&updated.progress)?;
+    conn.execute(
+        "UPDATE media_items SET title=?2, original_title=?3, item_type=?4, year=?5,
+         description=?6, cover=?7, genres=?8, priority=?9, runtime=?10, pages=?11,
+         total_chapters=?12, total_episodes=?13, seasons=?14, progress=?15, source=?16,
+         external_provider=?17, external_id=?18, source_url=?19, tags=?20,
+         snoozed_until=?21, updated_at=?22
+         WHERE id=?1",
+        params![
+            id,
+            updated.title,
+            updated.original_title,
+            updated.item_type,
+            updated.year,
+            updated.description,
+            updated.cover,
+            genres,
+            updated.priority,
+            updated.runtime,
+            updated.pages,
+            updated.total_chapters,
+            updated.total_episodes,
+            updated.seasons,
+            progress,
+            updated.source,
+            updated.external_provider,
+            updated.external_id,
+            updated.source_url,
+            tags,
+            updated.snoozed_until,
+            now(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Транзакция — `&Connection` без владения; читает те же таблицы.
+struct RepositoryView<'a> {
+    conn: &'a Connection,
+}
+
+impl RepositoryView<'_> {
+    fn get_item(&self, id: &str) -> Result<MediaItem> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {SELECT_ITEM_COLUMNS} FROM media_items WHERE deleted = 0 AND id = ?1"
+                ),
+                params![id],
+                row_to_item,
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => MyShelfError::NotFound,
+                other => other.into(),
+            })
+    }
+}
+
+fn apply_fields(item: &mut MediaItem, payload: &ItemPayload) -> Result<()> {
+    if let Some(title) = payload.title.as_deref() {
+        let title = title.trim();
+        validate_title(title)?;
+        item.title = title.to_string();
+    }
+    if let Some(kind) = payload.item_type.as_deref() {
+        if !is_valid_item_type(kind) {
+            return Err(MyShelfError::Validation(format!(
+                "Неизвестный тип произведения: {kind}"
+            )));
+        }
+        item.item_type = kind.to_string();
+    }
+    validate_priority(payload.priority)?;
+    if let Some(priority) = payload.priority {
+        item.priority = priority;
+    }
+    if let Some(Some(year)) = payload.year {
+        validate_year(year)?;
+    }
+    if let Some(Some(runtime)) = payload.runtime {
+        validate_runtime(runtime)?;
+    }
+    if let Some(genres) = &payload.genres {
+        item.genres = genres.clone();
+    }
+    if let Some(tags) = &payload.tags {
+        item.tags = crate::tags::normalize_tags(tags)?;
+    }
+    if let Some(progress) = &payload.progress {
+        validate_progress(&item.item_type, progress)?;
+        item.progress = Some(progress.clone());
+    }
+    if payload.original_title.is_some() {
+        item.original_title = flatten(&payload.original_title);
+    }
+    if payload.year.is_some() {
+        item.year = flatten(&payload.year);
+    }
+    if payload.description.is_some() {
+        item.description = flatten(&payload.description);
+    }
+    if payload.cover.is_some() {
+        item.cover = Some(
+            flatten(&payload.cover)
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(|| "assets/poster-generic.svg".to_string()),
+        );
+    }
+    if payload.runtime.is_some() {
+        item.runtime = flatten(&payload.runtime);
+    }
+    if payload.pages.is_some() {
+        item.pages = flatten(&payload.pages);
+    }
+    if payload.total_chapters.is_some() {
+        item.total_chapters = flatten(&payload.total_chapters);
+    }
+    if payload.total_episodes.is_some() {
+        item.total_episodes = flatten(&payload.total_episodes);
+    }
+    if payload.seasons.is_some() {
+        item.seasons = flatten(&payload.seasons);
+    }
+    if payload.snoozed_until.is_some() {
+        item.snoozed_until = flatten(&payload.snoozed_until);
+    }
+    if payload.source.is_some() {
+        item.source = flatten(&payload.source);
+    }
+    if payload.source_url.is_some() {
+        item.source_url = flatten(&payload.source_url);
+    }
+    Ok(())
+}
+
+fn flatten<T>(value: &Option<Option<T>>) -> Option<T>
+where
+    T: Clone,
+{
+    value.clone().flatten()
+}
+
+fn serialize_progress(progress: &Option<serde_json::Value>) -> Result<Option<String>> {
+    progress
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(Into::into)
+}
+
+fn action_from_row(row: &Row) -> rusqlite::Result<UserAction> {
+    let value_json: Option<String> = row.get("value_json")?;
+    Ok(UserAction {
+        id: row.get("id")?,
+        item_id: row.get("item_id")?,
+        action_type: row.get("action_type")?,
+        value: value_json.and_then(|v| serde_json::from_str(&v).ok()),
+        created_at: row.get("created_at")?,
+    })
+}
+
+fn validate_title(title: &str) -> Result<()> {
+    if title.is_empty() {
+        return Err(MyShelfError::Validation("Название обязательно".into()));
+    }
+    if title.chars().count() > 180 {
+        return Err(MyShelfError::Validation(
+            "Название длиннее 180 символов".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_status(status: &str) -> Result<()> {
+    if !is_valid_status(status) {
+        return Err(MyShelfError::Validation(format!(
+            "Неизвестный статус: {status}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_priority(priority: Option<i64>) -> Result<()> {
+    if let Some(priority) = priority {
+        if !(1..=3).contains(&priority) {
+            return Err(MyShelfError::Validation(
+                "Приоритет должен быть от 1 до 3".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_year(year: i64) -> Result<()> {
+    if !(1000..=3000).contains(&year) {
+        return Err(MyShelfError::Validation(
+            "Год вне допустимого диапазона".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_runtime(runtime: i64) -> Result<()> {
+    if runtime < 0 {
+        return Err(MyShelfError::Validation(
+            "Продолжительность не может быть отрицательной".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_rating(rating: i64) -> Result<()> {
+    if !(1..=10).contains(&rating) {
+        return Err(MyShelfError::Validation(
+            "Оценка должна быть от 1 до 10".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Прогресс проверяется по типу: сериал/аниме — сезон+эпизод, манга — глава,
+/// книга — страница/процент. Фильм и видео не имеют прогресса: непустой
+/// объект с сезонами/главами для них — ошибка валидации.
+pub(crate) fn validate_progress(item_type: &str, progress: &serde_json::Value) -> Result<()> {
+    let parsed: Progress = serde_json::from_value(progress.clone())
+        .map_err(|e| MyShelfError::Validation(format!("Прогресс повреждён: {e}")))?;
+    let bad = |field: &str| {
+        Err(MyShelfError::Validation(format!(
+            "Некорректное значение прогресса: {field}"
+        )))
+    };
+    let has_any = parsed.season.is_some()
+        || parsed.episode.is_some()
+        || parsed.chapter.is_some()
+        || parsed.page.is_some()
+        || parsed.percent.is_some();
+    match item_type {
+        "series" | "anime" => {
+            if parsed.season.unwrap_or(1) < 1 || parsed.episode.unwrap_or(1) < 1 {
+                return bad("сезон и серия должны быть не меньше 1");
+            }
+        }
+        "manga" => {
+            if parsed.chapter.unwrap_or(0) < 0 {
+                return bad("глава не может быть отрицательной");
+            }
+        }
+        "book" => {
+            if parsed.page.unwrap_or(0) < 0 {
+                return bad("страница не может быть отрицательной");
+            }
+            if let Some(percent) = parsed.percent {
+                if !(0..=100).contains(&percent) {
+                    return bad("процент должен быть от 0 до 100");
+                }
+            }
+        }
+        "movie" | "video" if has_any => {
+            return bad("у фильма и видео нет прогресса — достаточно статуса");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Общий тестовый хелпер: in-memory БД с применёнными мутациями.
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn repo_with(mutator: impl FnOnce(&Repository)) -> Repository {
+        let repo = Repository::open_in_memory().expect("открыть in-memory БД");
+        mutator(&repo);
+        repo
+    }
+}

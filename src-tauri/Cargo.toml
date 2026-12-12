@@ -1,0 +1,27 @@
+[package]
+name = "myshelf-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MyShelf — Tauri 2 desktop shell"
+
+[lib]
+name = "myshelf_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# protocol-asset обязателен: обложки хранятся локально и показываются
+# через convertFileSrc() (asset protocol, scope в tauri.conf.json).
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-opener = "2"
+serde.workspace = true
+serde_json.workspace = true
+myshelf-core = { path = "../myshelf-core" }
+chrono.workspace = true
+
+[features]
+# По умолчанию тёмный фон окна задаётся в CSS, custom protocol включён в tauri.
+default = []

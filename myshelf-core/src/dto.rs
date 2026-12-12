@@ -1,0 +1,504 @@
+//! DTO для Tauri-команд: строго camelCase, как ожидает frontend `src/api.js`.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// Сезон для сериалов/аниме (1-based).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season: Option<i64>,
+    /// Эпизод для сериалов/аниме.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode: Option<i64>,
+    /// Глава для манги.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter: Option<i64>,
+    /// Страница для книг.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<i64>,
+    /// Процент прочитанного (0–100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItem {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub original_title: Option<String>,
+    #[serde(rename = "type")]
+    pub item_type: String,
+    #[serde(default)]
+    pub year: Option<i64>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Локальный относительный путь к обложке (в папке frontend-ассетов или кеша).
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    pub status: String,
+    #[serde(default)]
+    pub priority: i64,
+    #[serde(default)]
+    pub rating: Option<i64>,
+    #[serde(default)]
+    pub rating_note: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<i64>,
+    #[serde(default)]
+    pub pages: Option<i64>,
+    #[serde(default)]
+    pub total_chapters: Option<i64>,
+    #[serde(default)]
+    pub total_episodes: Option<i64>,
+    #[serde(default)]
+    pub seasons: Option<i64>,
+    #[serde(default)]
+    pub progress: Option<serde_json::Value>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub external_provider: Option<String>,
+    #[serde(default)]
+    pub external_id: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub snoozed_until: Option<String>,
+    /// Только в ответах get_recommendations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    #[serde(default)]
+    pub favorite_genres: Vec<String>,
+    #[serde(default)]
+    pub favorite_types: Vec<String>,
+    #[serde(default = "default_recommendation_intensity")]
+    pub recommendation_intensity: String,
+    #[serde(default = "default_true")]
+    pub use_time_of_day: bool,
+    #[serde(default = "default_true")]
+    pub seasonal_calendar: bool,
+    #[serde(default = "default_snooze_days")]
+    pub hide_snoozed_days: i64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_recommendation_intensity() -> String {
+    "balanced".into()
+}
+
+fn default_snooze_days() -> i64 {
+    14
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Preferences {
+            favorite_genres: Vec::new(),
+            favorite_types: Vec::new(),
+            recommendation_intensity: default_recommendation_intensity(),
+            use_time_of_day: true,
+            seasonal_calendar: true,
+            hide_snoozed_days: default_snooze_days(),
+        }
+    }
+}
+
+/// Различает «поле отсутствует в JSON» (None) и «поле = null» (Some(None)).
+/// Нужно, потому что форма редактирования присылает все поля (null = очистить),
+/// а частичные обновления (например, сохранение прогресса) — только изменённые.
+pub mod double_option {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn deserialize<'de, T, D>(
+        deserializer: D,
+    ) -> std::result::Result<Option<Option<T>>, D::Error>
+    where
+        T: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        Ok(Some(Option::<T>::deserialize(deserializer)?))
+    }
+
+    pub fn serialize<T, S>(
+        value: &Option<Option<T>>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error>
+    where
+        T: Serialize,
+        S: Serializer,
+    {
+        match value {
+            Some(Some(inner)) => serializer.serialize_some(inner),
+            _ => serializer.serialize_none(),
+        }
+    }
+}
+
+/// Поля, которые разрешено менять при create/update. `title`/`type`/`status`
+/// валидируются отдельно; `None` означает «не менять» при update.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemPayload {
+    pub title: Option<String>,
+    #[serde(rename = "type", default)]
+    pub item_type: Option<String>,
+    #[serde(default, with = "double_option")]
+    pub original_title: Option<Option<String>>,
+    #[serde(default, with = "double_option")]
+    pub year: Option<Option<i64>>,
+    #[serde(default, with = "double_option")]
+    pub description: Option<Option<String>>,
+    #[serde(default, with = "double_option")]
+    pub cover: Option<Option<String>>,
+    #[serde(default)]
+    pub genres: Option<Vec<String>>,
+    pub status: Option<String>,
+    #[serde(default)]
+    pub priority: Option<i64>,
+    #[serde(default, with = "double_option")]
+    pub runtime: Option<Option<i64>>,
+    #[serde(default, with = "double_option")]
+    pub pages: Option<Option<i64>>,
+    #[serde(default, with = "double_option")]
+    pub total_chapters: Option<Option<i64>>,
+    #[serde(default, with = "double_option")]
+    pub total_episodes: Option<Option<i64>>,
+    #[serde(default, with = "double_option")]
+    pub seasons: Option<Option<i64>>,
+    #[serde(default)]
+    pub progress: Option<serde_json::Value>,
+    #[serde(default, with = "double_option")]
+    pub source: Option<Option<String>>,
+    #[serde(default, with = "double_option")]
+    pub external_provider: Option<Option<String>>,
+    #[serde(default, with = "double_option")]
+    pub external_id: Option<Option<String>>,
+    #[serde(default, with = "double_option")]
+    pub source_url: Option<Option<String>>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, with = "double_option")]
+    pub snoozed_until: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemFilters {
+    #[serde(default)]
+    pub item_type: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserAction {
+    pub id: String,
+    pub item_id: Option<String>,
+    pub action_type: String,
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub total: i64,
+    pub want: i64,
+    pub in_progress: i64,
+    pub paused: i64,
+    pub completed: i64,
+    pub dropped: i64,
+    pub deferred: i64,
+    pub completion_percent: i64,
+    pub rated: i64,
+    pub average_rating: Option<f64>,
+    pub by_type: std::collections::BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    pub items: Vec<MediaItem>,
+    pub preferences: Preferences,
+    pub stats: Stats,
+    /// Главный (приоритетный) событийный календарь на сегодня.
+    pub seasonal: EventCalendar,
+    /// Все активные события (для раздела событий).
+    #[serde(default)]
+    pub active_events: Vec<ActiveEventSummary>,
+    #[serde(default)]
+    pub user_events: Vec<EventInfo>,
+    pub is_demo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendationContext {
+    #[serde(default = "default_time_minutes")]
+    pub time_minutes: i64,
+    #[serde(default)]
+    pub mood: Option<String>,
+    #[serde(default)]
+    pub local_time: Option<String>,
+    #[serde(default)]
+    pub time_of_day: Option<String>,
+}
+
+fn default_time_minutes() -> i64 {
+    120
+}
+
+impl Default for RecommendationContext {
+    fn default() -> Self {
+        RecommendationContext {
+            time_minutes: default_time_minutes(),
+            mood: None,
+            local_time: None,
+            time_of_day: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDay {
+    /// Номер слота (0-based) в календаре события.
+    pub slot: i64,
+    #[serde(default)]
+    pub item: Option<MediaItem>,
+    pub locked: bool,
+    pub opened: bool,
+    pub is_today: bool,
+}
+
+/// Календарь событийного периода (новый год, Хэллоуин, пользовательское
+/// событие…). `active = false` — подходящих произведений нет или период
+/// не идёт: пустой календарь не генерируется (PROMPT §3.3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventCalendar {
+    pub active: bool,
+    #[serde(default)]
+    pub event_id: String,
+    #[serde(default)]
+    pub event_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub start_date: String,
+    #[serde(default)]
+    pub end_date: String,
+    #[serde(default)]
+    pub days: Vec<EventDay>,
+    #[serde(default)]
+    pub eligible_count: i64,
+    #[serde(default)]
+    pub today_slot: i64,
+    #[serde(default)]
+    pub period_key: String,
+    #[serde(default)]
+    pub priority: i64,
+}
+
+impl EventCalendar {
+    /// Неактивный календарь: период не идёт или нет подходящих произведений.
+    pub fn inactive(today: chrono::NaiveDate) -> Self {
+        EventCalendar {
+            active: false,
+            event_id: String::new(),
+            event_name: String::new(),
+            description: String::new(),
+            start_date: today.to_string(),
+            end_date: today.to_string(),
+            days: Vec::new(),
+            eligible_count: 0,
+            today_slot: -1,
+            period_key: String::new(),
+            priority: 0,
+        }
+    }
+}
+
+/// Пользовательское событие (для раздела событий).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub days: i64,
+    pub annual: bool,
+    pub priority: i64,
+    pub custom: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub item_types: Vec<String>,
+}
+
+/// Тег произведения и число записей, где он используется.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagInfo {
+    pub name: String,
+    pub count: i64,
+}
+
+/// Аргументы create_user_event / update_user_event из frontend-формы.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventPayload {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub start_date: String,
+    pub days: i64,
+    #[serde(default)]
+    pub annual: bool,
+    #[serde(default = "default_event_priority")]
+    pub priority: i64,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub item_types: Vec<String>,
+}
+
+fn default_event_priority() -> i64 {
+    60
+}
+
+/// Краткое описание активного события для списка.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveEventSummary {
+    pub event_id: String,
+    pub name: String,
+    pub description: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub days: i64,
+    pub today_slot: i64,
+    pub priority: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogItem {
+    pub title: String,
+    #[serde(default)]
+    pub original_title: Option<String>,
+    #[serde(rename = "type")]
+    pub item_type: String,
+    #[serde(default)]
+    pub year: Option<i64>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// URL обложки провайдера; при добавлении backend скачает её в локальный кеш.
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub runtime: Option<i64>,
+    #[serde(default)]
+    pub pages: Option<i64>,
+    #[serde(default)]
+    pub total_chapters: Option<i64>,
+    #[serde(default)]
+    pub total_episodes: Option<i64>,
+    #[serde(default)]
+    pub seasons: Option<i64>,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub provider_id: String,
+    #[serde(default)]
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSearchQuery {
+    pub query: String,
+    #[serde(default)]
+    pub item_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub success: bool,
+    pub imported_items: i64,
+    pub imported_actions: i64,
+    pub message: String,
+}
+
+// ---- Валидация enum-значений ----
+
+pub const ITEM_TYPES: [&str; 6] = ["movie", "series", "anime", "manga", "book", "video"];
+pub const STATUSES: [&str; 6] = [
+    "want",
+    "in_progress",
+    "paused",
+    "completed",
+    "dropped",
+    "deferred",
+];
+pub const MOODS: [&str; 4] = ["light", "intense", "serious", "unusual"];
+pub const TIME_OF_DAYS: [&str; 4] = ["ночь", "утро", "день", "вечер"];
+
+pub fn is_valid_item_type(value: &str) -> bool {
+    ITEM_TYPES.contains(&value)
+}
+
+pub fn is_valid_status(value: &str) -> bool {
+    STATUSES.contains(&value)
+}
+
+pub fn is_valid_mood(value: &str) -> bool {
+    MOODS.contains(&value)
+}
+
+pub fn is_valid_time_of_day(value: &str) -> bool {
+    TIME_OF_DAYS.contains(&value)
+}

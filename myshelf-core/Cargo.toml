@@ -1,0 +1,24 @@
+[package]
+name = "myshelf-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MyShelf business logic: SQLite storage, recommendations, advent, catalog, backup"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+reqwest = { workspace = true, optional = true }
+
+[features]
+# network: включает реальные HTTP-адаптеры каталогов (TMDB/Jikan/Open Library).
+# Без него доступен только offline-провайдер, и добавление вручную работает всегда.
+default = ["network"]
+network = ["dep:reqwest"]
+
+[dev-dependencies]
+tempfile = "3"

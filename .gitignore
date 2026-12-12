@@ -1,0 +1,53 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Tauri generated files
+src-tauri/gen/
+
+# Node.js (preview/CLI tooling)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build output
+/dist/
+/build/
+
+# Local databases, caches and user data
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+cover_cache/
+app_data/
+myshelf.backup-*.db
+
+# Secrets and credentials (never commit)
+.env
+.env.*
+!.env.example
+tmdb.key
+*.key
+*.pem
+secrets/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# IDE / OS metadata
+.vscode/
+.idea/
+.vs/
+.DS_Store
+Thumbs.db
+desktop.ini
