@@ -4,19 +4,21 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#111214">
-  <title>MyShelf</title>
+  <title>Книгау</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/knigay-mark.svg">
   <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
   <div class="desktop-stage">
     <div class="app-window" id="app">
+      <div class="window-drag-strip" data-tauri-drag-region aria-hidden="true"></div>
       <div id="view" class="view" aria-live="polite"></div>
       <nav class="bottom-nav" id="bottom-nav" aria-label="Основная навигация">
-        <button class="nav-item active" data-page="home"><span class="nav-icon">⌂</span><span>Для тебя</span></button>
-        <button class="nav-item" data-page="library"><span class="nav-icon">▤</span><span>Моя полка</span></button>
-        <button class="nav-item" data-page="progress"><span class="nav-icon">▷</span><span>Продолжить</span></button>
-        <button class="nav-item" data-page="events"><span class="nav-icon">✳</span><span>События</span></button>
-        <button class="nav-item" data-page="profile"><span class="nav-icon">◉</span><span>Профиль</span></button>
+        <button class="nav-item active" data-page="home"><span class="nav-icon" aria-hidden="true">⌂</span><span>Для тебя</span></button>
+        <button class="nav-item" data-page="library"><span class="nav-icon" aria-hidden="true">▤</span><span>Моя полка</span></button>
+        <button class="nav-item" data-page="progress"><span class="nav-icon" aria-hidden="true">▷</span><span>Продолжить</span></button>
+        <button class="nav-item" data-page="events"><span class="nav-icon" aria-hidden="true">▦</span><span>События</span></button>
+        <button class="nav-item" data-page="profile"><span class="nav-icon" aria-hidden="true">◉</span><span>Профиль</span></button>
       </nav>
     </div>
   </div>
