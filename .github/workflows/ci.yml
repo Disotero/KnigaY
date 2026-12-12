@@ -89,7 +89,7 @@ jobs:
       - name: Verify installer files
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path "src-tauri/target/release/bundle" -Recurse -File |
+          $files = Get-ChildItem -Path "target/release/bundle" -Recurse -File |
             Where-Object { $_.Extension -in @(".exe", ".msi") }
           if (-not $files) {
             throw "Tauri build completed but no .exe or .msi installers were found."
@@ -101,8 +101,8 @@ jobs:
         with:
           name: my-shelf-installers
           path: |
-            src-tauri/target/release/bundle/**/*.exe
-            src-tauri/target/release/bundle/**/*.msi
+            target/release/bundle/**/*.exe
+            target/release/bundle/**/*.msi
           if-no-files-found: error
           retention-days: 30
 
@@ -113,7 +113,7 @@ jobs:
         with:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           files: |
-            src-tauri/target/release/bundle/**/*.exe
-            src-tauri/target/release/bundle/**/*.msi
+            target/release/bundle/**/*.exe
+            target/release/bundle/**/*.msi
           fail_on_unmatched_files: true
           generate_release_notes: true
