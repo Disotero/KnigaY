@@ -292,7 +292,7 @@ async function renderHome() {
   const otherRecs = state.recommendations.filter((x) => x.id !== featured?.id);
   view.innerHTML = `
   <div class="topline" data-tauri-drag-region><div class="top-tabs"><button class="top-tab active" data-action="home-tab">Для тебя</button><button class="top-tab" data-action="go-library">Моё</button></div><div class="top-actions"><button class="icon-btn" title="Поиск" data-action="search">⌕</button><button class="icon-btn" title="Добавить" data-action="add">＋</button></div></div>
-  ${featured ? `<section class="hero"><div class="hero-art" style="background-image:linear-gradient(0deg,#060708 0%,transparent 80%),url('${cover(featured)}')"></div><div class="hero-content"><div class="eyebrow">ТВОЙ СЛЕДУЮЩИЙ ВЫБОР</div><h1>${esc(featured.title)}</h1><div class="hero-meta">${esc(metadata(featured))}</div><div class="hero-copy">${esc(featured.reason || featured.description || "Произведение из твоей библиотеки, которое стоит открыть сегодня.")}</div><div class="hero-actions"><button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button><button class="btn btn-ghost" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button></div></div></section>` : `<section class="empty-state"><div class="empty-icon">✳</div><strong>Твоя полка пока ждёт первых историй</strong><p>Добавь фильмы, книги, сериалы или мангу — соберём первую подборку.</p><button class="btn btn-primary" data-action="add">＋ Добавить произведение</button></section>`}
+  ${featured ? `<section class="hero"><div class="hero-art" style="background-image:linear-gradient(0deg,#060708 0%,transparent 80%),url('${cover(featured)}')"></div><div class="hero-content"><div class="eyebrow">ТВОЙ СЛЕДУЮЩИЙ ВЫБОР</div><h1>${esc(featured.title)}</h1><div class="hero-meta">${esc(metadata(featured))}</div><div class="hero-copy">${esc(featured.reason || featured.description || "Произведение из твоей библиотеки, которое стоит открыть сегодня.")}</div><div class="hero-actions"><button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button><button class="btn btn-ghost" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button></div></div></section>` : `<section class="empty-state"><div class="empty-icon">✳</div><strong>Твоя полка пока ждёт первых историй</strong><p>Добавь фильмы, книги, сериалы или мангу — соберём первую подборку.</p><button class="btn btn-primary" data-action="add">＋ Добавить</button></section>`}
   <section class="time-panel"><div class="time-head"><strong>Сколько у тебя времени?</strong><span>Сейчас: ${esc(timeOfDay())}</span></div><div class="chip-row">${[
     [30, "До 30 мин."],
     [60, "Около часа"],
@@ -433,14 +433,14 @@ function renderProfile() {
     "Анимация",
   ];
   const selected = state.preferences.favoriteGenres || [];
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Профиль</h1><div class="page-caption">Твои предпочтения и данные MyShelf</div></div></div>
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Профиль</h1><div class="page-caption">Твои предпочтения и данные Книгау</div></div></div>
   <div class="profile-card"><div class="profile-avatar">M</div><div><strong>Моя библиотека</strong><small>${state.isDemo ? "Локальный демо-профиль" : "Локальный профиль"}</small></div></div>
   <div class="stats-grid"><div class="stat-box"><strong>${s.total ?? state.items.length}</strong><span>Всего в библиотеке</span></div><div class="stat-box"><strong>${s.completed ?? 0}</strong><span>Завершено</span></div><div class="stat-box"><strong>${s.inProgress ?? 0}</strong><span>В процессе</span></div><div class="stat-box"><strong>${s.completionPercent ?? 0}%</strong><span>Завершено от всего</span></div></div>
   <div class="settings-group"><h3>ЖАНРОВЫЕ ПРЕДПОЧТЕНИЯ</h3><div class="chip-row">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div><div class="section-sub" style="margin-top:7px">Учитываются при формировании рекомендаций. Оценки постепенно корректируют профиль.</div></div>
   <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div></div>
   <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
-  <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию MyShelf</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="section-sub" style="text-align:center;margin:15px 0">MyShelf · версия 1.0 · данные хранятся локально</div>`;
+  <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию Книгау</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
+  <div class="section-sub" style="text-align:center;margin:15px 0">Книгау · версия 1.0 · данные хранятся локально</div>`;
 }
 
 function openModal(html) {
@@ -463,7 +463,7 @@ function openAdd(prefill = null) {
 }
 function renderAddModal() {
   const d = state.draft || {};
-  openModal(`<div class="modal-head"><h2>${d.id ? "Изменить произведение" : "Добавить в библиотеку"}</h2><button class="close-btn" data-action="close-modal">×</button></div>
+  openModal(`<div class="modal-head"><h2>${d.id ? "Изменить произведение" : "Добавить"}</h2><button class="close-btn" data-action="close-modal">×</button></div>
   <div class="modal-tabs"><button class="modal-tab ${state.modalTab === "manual" ? "active" : ""}" data-action="add-tab" data-value="manual">Вручную</button><button class="modal-tab ${state.modalTab === "catalog" ? "active" : ""}" data-action="add-tab" data-value="catalog">Найти в каталоге</button></div>
   ${
     state.modalTab === "catalog"
@@ -996,7 +996,7 @@ async function init() {
     await render();
   } catch (err) {
     console.error(err);
-    view.innerHTML = `<div class="empty-state"><strong>Не удалось загрузить MyShelf</strong><p>${esc(errorMessage(err, "Неизвестная ошибка"))}</p><button class="btn btn-primary" data-action="retry">Повторить</button></div>`;
+    view.innerHTML = `<div class="empty-state"><strong>Не удалось загрузить Книгау</strong><p>${esc(errorMessage(err, "Неизвестная ошибка"))}</p><button class="btn btn-primary" data-action="retry">Повторить</button></div>`;
   }
 }
 init();
