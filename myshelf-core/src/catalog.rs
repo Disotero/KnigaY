@@ -137,39 +137,76 @@ impl CatalogConfig {
 /// короткими блокировками (иначе future не был бы `Send`: guard нельзя
 /// держать через `.await`).
 #[cfg(feature = "network")]
-pub async fn search_catalog_remote(config: &CatalogConfig, query: &str, item_type: Option<&str>) -> Result<Vec<CatalogItem>> {
+pub async fn search_catalog_remote(
+    config: &CatalogConfig,
+    query: &str,
+    item_type: Option<&str>,
+) -> Result<Vec<CatalogItem>> {
     let query = validate_query(query)?;
     let requested = item_type.filter(|t| *t != "all");
-    if let Some(id) = extract_steam_app_id(query) { return steam_item_by_id(&id).await.map(|item| vec![item]); }
-    if let Some(id) = extract_imdb_id(query) { if let Ok(item) = cinemeta_item_by_imdb(&id).await { return Ok(vec![item]); } }
+    if let Some(id) = extract_steam_app_id(query) {
+        return steam_item_by_id(&id).await.map(|item| vec![item]);
+    }
+    if let Some(id) = extract_imdb_id(query) {
+        if let Ok(item) = cinemeta_item_by_imdb(&id).await {
+            return Ok(vec![item]);
+        }
+    }
     let mut combined = Vec::new();
     let wants = |kind: &str| requested.is_none() || requested == Some(kind);
     if wants("movie") || wants("series") {
         for kind in ["movie", "series"] {
             if wants(kind) {
-                if let Ok(mut found) = cinemeta_search(query, kind).await { combined.append(&mut found); }
+                if let Ok(mut found) = cinemeta_search(query, kind).await {
+                    combined.append(&mut found);
+                }
                 if let Some(key) = config.tmdb_key.as_deref() {
-                    if let Ok(mut found) = tmdb_search(query, kind, key).await { combined.append(&mut found); }
+                    if let Ok(mut found) = tmdb_search(query, kind, key).await {
+                        combined.append(&mut found);
+                    }
                 }
             }
         }
     }
     if wants("anime") || wants("manga") {
-        for kind in ["anime", "manga"] { if wants(kind) { if let Ok(mut found) = jikan_search(query, kind).await { combined.append(&mut found); } } }
+        for kind in ["anime", "manga"] {
+            if wants(kind) {
+                if let Ok(mut found) = jikan_search(query, kind).await {
+                    combined.append(&mut found);
+                }
+            }
+        }
     }
-    if wants("book") { if let Ok(mut found) = openlibrary_search(query).await { combined.append(&mut found); } }
-    if wants("game") { if let Ok(mut found) = steam_search(query).await { combined.append(&mut found); } }
+    if wants("book") {
+        if let Ok(mut found) = openlibrary_search(query).await {
+            combined.append(&mut found);
+        }
+    }
+    if wants("game") {
+        if let Ok(mut found) = steam_search(query).await {
+            combined.append(&mut found);
+        }
+    }
     let normalized = query.to_lowercase();
     combined.sort_by_key(|item| {
         let title = item.title.to_lowercase();
         let original = item.original_title.as_deref().unwrap_or("").to_lowercase();
-        if title == normalized || original == normalized { 0 }
-        else if title.starts_with(&normalized) || original.starts_with(&normalized) { 1 } else { 2 }
+        if title == normalized || original == normalized {
+            0
+        } else if title.starts_with(&normalized) || original.starts_with(&normalized) {
+            1
+        } else {
+            2
+        }
     });
     let mut seen = std::collections::HashSet::new();
     combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
     combined.truncate(30);
-    if combined.is_empty() { return Err(MyShelfError::Catalog("Ничего не найдено. Попробуй другое название.".into())); }
+    if combined.is_empty() {
+        return Err(MyShelfError::Catalog(
+            "Ничего не найдено. Попробуй другое название.".into(),
+        ));
+    }
     Ok(combined)
 }
 /// Скачивает обложку в локальный кеш и возвращает абсолютный путь к файлу.
