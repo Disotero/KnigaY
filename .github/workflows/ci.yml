@@ -11,16 +11,13 @@ jobs:
     runs-on: windows-latest
 
     env:
-      # Tauri and app configuration
       TAURI_PLATFORM: "windows"
       TAURI_ARCH: "x86_64"
 
     steps:
-      # === 1. Checkout code ===
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # === 2. Set up Rust ===
       - name: Install Rust
         uses: dtolnay/rust-toolchain@v1
         with:
@@ -35,27 +32,27 @@ jobs:
             target
           key: rust-${{ runner.os }}--${{ hashFiles('**/Cargo.lock') }}
 
-      # === 3. Set up Node.js ===
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: "npm"
-          # ВАЖНО: лок-файл лежит в frontend/, а не в корне —
-          # без этого параметра action ищет его только в корне и падает.
           cache-dependency-path: frontend/package-lock.json
 
-      # === 4. Install frontend dependencies ===
       - name: Install npm dependencies
         run: npm ci
         working-directory: frontend
 
-      # === 5. Check frontend JS syntax ===
+      # Tauri generate_context!() checks frontendDist even during cargo check.
+      # Build it first so ../frontend/dist exists for every Rust validation step.
+      - name: Build frontend assets
+        run: npm run build
+        working-directory: frontend
+
       - name: Check frontend JS syntax
         run: node --check src/api.js && node --check src/app.js
         working-directory: frontend
 
-      # === 6. Check/frontend format (auto-fix then verify) ===
       - name: Fix frontend formatting
         run: npx --yes prettier --write "src/**/*.{js,ts,jsx,tsx}"
         working-directory: frontend
@@ -64,29 +61,21 @@ jobs:
         run: npx --yes prettier --check "src/**/*.{js,ts,jsx,tsx}"
         working-directory: frontend
 
-      # === 7. Rust cargo check ===
       - name: Cargo check workspace
         run: cargo check --workspace --all-targets
 
-      # === 8. Rust clippy (fail on warnings) ===
       - name: Cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # === 9. Rust fmt check ===
       - name: Cargo fmt check
         run: cargo fmt --check
 
-      # === 10. Run tests ===
       - name: Run cargo tests
         run: cargo test --workspace
 
-      # === 11. Build Tauri ===
-      # CLI запускается из корня репозитория (рядом лежит src-tauri/).
-      # package.json для этого не нужен — npx сам скачает tauri-cli.
       - name: Build Tauri app
         run: npx --yes "@tauri-apps/cli@^2" build
 
-      # === 12. Upload artifacts ===
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
