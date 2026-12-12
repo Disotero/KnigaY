@@ -7,7 +7,7 @@
     "frontendDist": "../frontend/dist",
     "devUrl": null,
     "beforeDevCommand": null,
-    "beforeBuildCommand": "npm --prefix frontend run build"
+    "beforeBuildCommand": "npm --prefix ../frontend run build"
   },
   "app": {
     "withGlobalTauri": true,
