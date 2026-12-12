@@ -42,15 +42,18 @@ jobs:
           node-version: "20"
           cache: "npm"
 
-      # === 4. Check frontend syntax (without npm install) ===
+      # === 4. Install frontend dependencies ===
+      - name: Install npm dependencies
+        run: npm install
+
+      # === 5. Check frontend JS syntax ===
       - name: Check frontend JS syntax
         run: node --check frontend/src/api.js && node --check frontend/src/app.js
 
-      # === 6. Check frontend formatting (auto-fix) ===
+      # === 6. Check/frontend format (auto-fix then verify) ===
       - name: Fix frontend formatting
         run: npx --yes prettier --write "frontend/src/**/*.{js,ts,jsx,tsx}"
 
-      # === 7. Check frontend formatting (verify) ===
       - name: Check frontend formatting
         run: npx --yes prettier --check "frontend/src/**/*.{js,ts,jsx,tsx}"
 
@@ -82,33 +85,3 @@ jobs:
           path: |
             src-tauri/target/release/bundle/nsis/MyShelf_1.0.0_x64-setup.exe
             src-tauri/target/release/bundle/msi/MyShelf_1.0.0_x64_en-US.msi
-
-  # === Optional: Publish Release ===
-  # Uncomment and configure if you want automatic releases
-  #
-  #  publish-release:
-  #    needs: test-and-build
-  #    runs-on: windows-latest
-  #    env:
-  #      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  #    steps:
-  #      - name: Download artifacts
-  #        uses: actions/download-artifact@v4
-  #        with:
-  #          name: my-shelf-installers
-  #          path: ./
-  #
-  #      - name: Create GitHub Release
-  #        uses: soft-actions/create-release@v4
-  #        with:
-  #          tag_name: v1.0.0
-  #          name: "MyShelf v1.0.0"
-  #          body: |
-  #            ## What's new
-  #            - Initial release with full functionality
-  #            - Tauri 2 + Rust + SQLite backend
-  #            - Windows NSIS and MSI installers
-  #          draft: false
-  #          prerelease: false
-  #        env:
-  #          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
