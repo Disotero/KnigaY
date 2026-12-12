@@ -24,6 +24,7 @@ const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 const ALLOWED_COVER_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 
 /// Полуавтоматический детектор типа для запросов без фильтра.
+#[cfg(test)]
 fn provider_for_type(item_type: &str) -> Option<&'static str> {
     match item_type {
         "movie" | "series" => Some("tmdb"),
