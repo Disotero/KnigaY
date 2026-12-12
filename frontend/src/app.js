@@ -464,57 +464,13 @@ function openAdd(prefill = null) {
 }
 function renderAddModal() {
   const d = state.draft || {};
-  openModal(`<div class="modal-head"><h2>${d.id ? "Изменить произведение" : "Добавить"}</h2><button class="close-btn" data-action="close-modal">×</button></div>
-  <div class="modal-tabs"><button class="modal-tab ${state.modalTab === "manual" ? "active" : ""}" data-action="add-tab" data-value="manual">Вручную</button><button class="modal-tab ${state.modalTab === "catalog" ? "active" : ""}" data-action="add-tab" data-value="catalog">Найти в каталоге</button></div>
-  ${
-    state.modalTab === "catalog"
-      ? `<div class="field"><label>Название произведения</label><input id="catalog-query" value="${esc(state.catalogQuery)}" placeholder="Например, Интерстеллар"></div><div class="field"><label>Тип</label><select id="catalog-type"><option value="all">Любой</option>${Object.entries(
-          TYPE_LABELS,
-        )
-          .map(([v, l]) => `<option value="${v}">${l}</option>`)
-          .join(
-            "",
-          )}</select></div><button class="btn btn-primary" style="width:100%" data-action="catalog-search">Найти</button><div class="catalog-results">${state.catalogResults.length ? state.catalogResults.map((x, i) => `<button class="catalog-result" data-action="catalog-pick" data-index="${i}"><img src="${cover(x)}" alt=""><span><b>${esc(x.title)}</b><small>${esc([typeLabel(x.type), x.year, (x.genres || []).join(", ")].filter(Boolean).join(" · "))}</small></span></button>`).join("") : '<div class="modal-note">Поиск заполнит форму данными из доступного внешнего каталога. Если произведение не найдено, можно добавить его вручную.</div>'}</div>`
-      : `<form id="item-form"><div class="form-grid">
-   <div class="field full"><label>Название *</label><input name="title" required maxlength="180" value="${esc(d.title || "")}" placeholder="Название произведения"></div>
-   <div class="field"><label>Тип *</label><select name="type" required>${Object.entries(
-     TYPE_LABELS,
-   )
-     .map(
-       ([v, l]) =>
-         `<option value="${v}" ${(d.type || "movie") === v ? "selected" : ""}>${l}</option>`,
-     )
-     .join("")}</select></div>
-   <div class="field"><label>Год</label><input name="year" type="number" min="1800" max="2100" value="${esc(d.year || "")}" placeholder="2024"></div>
-   <div class="field"><label>Продолжительность, мин.</label><input name="runtime" type="number" min="1" max="100000" value="${esc(d.runtime || "")}" placeholder="120"></div>
-   <div class="field"><label>Страниц / глав</label><input name="length" type="number" min="1" value="${esc(d.pages || d.totalChapters || "")}" placeholder="Необязательно"></div>
-   <div class="field full"><label>Жанры через запятую</label><input name="genres" value="${esc((d.genres || []).join(", "))}" placeholder="Фантастика, драма"></div>
-   <div class="field full"><label>Теги через запятую</label><input name="tags" id="tags-input" value="${esc((d.tags || []).join(", "))}" placeholder="christmas, cozy, marathon"><div class="section-sub" style="margin-top:5px">Любые теги: сохраняются в SQLite и используются событийными календарями.</div></div>
-   ${
-     state.tags.length
-       ? `<div class="field full"><label>Быстрый выбор тегов</label><div class="chip-row">${state.tags
-           .slice(0, 18)
-           .map(
-             (tag) =>
-               `<button type="button" class="chip ${(d.tags || []).includes(tag.name) ? "active" : ""}" data-action="form-tag" data-value="${esc(tag.name)}">${esc(tag.name)} · ${tag.count}</button>`,
-           )
-           .join("")}</div></div>`
-       : ""
-   }
-   <div class="field full"><label>Ссылка на обложку (необязательно)</label><input name="cover" value="${esc(d.cover || "")}" placeholder="https://… или локальный путь"></div>
-   <div class="field full"><label>Ссылка на видео / источник (необязательно)</label><input name="sourceUrl" value="${esc(d.sourceUrl || "")}" placeholder="https://…"></div>
-   <div class="field full"><label>Описание / заметка</label><textarea name="description" placeholder="Коротко о произведении">${esc(d.description || "")}</textarea></div>
-   <div class="field"><label>Приоритет</label><select name="priority"><option value="1" ${d.priority === 1 ? "selected" : ""}>Обычный</option><option value="2" ${!d.priority || d.priority === 2 ? "selected" : ""}>Повышенный</option><option value="3" ${d.priority === 3 ? "selected" : ""}>Очень хочу</option></select></div>
-   <div class="field"><label>Статус</label><select name="status">${Object.entries(
-     STATUS_LABELS,
-   )
-     .map(
-       ([v, l]) =>
-         `<option value="${v}" ${(d.status || "want") === v ? "selected" : ""}>${l}</option>`,
-     )
-     .join("")}</select></div>
-  </div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">Отмена</button><button class="btn btn-primary" type="submit">${d.id ? "Сохранить" : "Добавить"}</button></div></form>`
-  }`);
+  const results = state.catalogResults || [];
+  const resultCards = results.map((x, i) =>
+    '<article class="catalog-result-card"><img src="' + cover(x) + '" alt=""><div class="catalog-result-info"><b>' + esc(x.title) + '</b><small>' + esc([typeLabel(x.type), x.year, (x.genres || []).slice(0, 2).join(", ")].filter(Boolean).join(" · ")) + '</small><small class="catalog-source">' + esc(x.provider || "Каталог") + '</small></div><button class="btn btn-primary btn-small" data-action="catalog-add" data-index="' + i + '">Добавить</button></article>'
+  ).join("");
+  const manual = '<form id="item-form"><div class="form-grid"><div class="field full"><label>Название *</label><input name="title" required maxlength="180" value="' + esc(d.title || "") + '" placeholder="Название произведения"></div><div class="field"><label>Тип *</label><select name="type" required>' + Object.entries(TYPE_LABELS).map(([v,l]) => '<option value="' + v + '" ' + ((d.type || "movie") === v ? "selected" : "") + '>' + l + '</option>').join("") + '</select></div><div class="field"><label>Год</label><input name="year" type="number" min="1800" max="2100" value="' + esc(d.year || "") + '"></div><div class="field full"><label>Описание / заметка</label><textarea name="description">' + esc(d.description || "") + '</textarea></div><div class="field full"><label>Теги (необязательно)</label><input name="tags" value="' + esc((d.tags || []).join(", ")) + '"></div></div><div class="form-actions"><button type="button" class="btn" data-action="back-catalog">Назад к поиску</button><button class="btn btn-primary" type="submit">' + (d.id ? "Сохранить" : "Добавить") + '</button></div></form>';
+  const catalog = '<form id="catalog-search-form" class="catalog-search-form"><div class="field"><label for="catalog-query">Название или ссылка</label><input id="catalog-query" name="query" value="' + esc(state.catalogQuery) + '" placeholder="Например, Ведьмак 3, Интерстеллар, Дюна…" autocomplete="off" autofocus></div><button class="btn btn-primary" type="submit" style="width:100%">Найти автоматически</button></form><div class="catalog-results">' + (resultCards || '<div class="modal-note">' + (state.catalogQuery ? 'Ничего не найдено. Проверь название или попробуй другое.' : 'Введи только название — Книгау сама проверит каталоги фильмов, сериалов, аниме, манги, книг и игр.') + '</div>') + '</div><div class="form-actions"><button class="btn" data-action="manual-add">Добавить вручную</button></div>';
+  openModal('<div class="modal-head"><h2>' + (d.id ? "Изменить произведение" : "Добавить в Книгау") + '</h2><button class="close-btn" data-action="close-modal">×</button></div>' + (state.modalTab === "manual" ? manual : catalog));
 }
 function openDetail(item) {
   if (!item) return;
