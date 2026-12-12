@@ -41,21 +41,28 @@ jobs:
         with:
           node-version: "20"
           cache: "npm"
+          # ВАЖНО: лок-файл лежит в frontend/, а не в корне —
+          # без этого параметра action ищет его только в корне и падает.
+          cache-dependency-path: frontend/package-lock.json
 
       # === 4. Install frontend dependencies ===
       - name: Install npm dependencies
-        run: npm install
+        run: npm ci
+        working-directory: frontend
 
       # === 5. Check frontend JS syntax ===
       - name: Check frontend JS syntax
-        run: node --check frontend/src/api.js && node --check frontend/src/app.js
+        run: node --check src/api.js && node --check src/app.js
+        working-directory: frontend
 
       # === 6. Check/frontend format (auto-fix then verify) ===
       - name: Fix frontend formatting
-        run: npx --yes prettier --write "frontend/src/**/*.{js,ts,jsx,tsx}"
+        run: npx --yes prettier --write "src/**/*.{js,ts,jsx,tsx}"
+        working-directory: frontend
 
       - name: Check frontend formatting
-        run: npx --yes prettier --check "frontend/src/**/*.{js,ts,jsx,tsx}"
+        run: npx --yes prettier --check "src/**/*.{js,ts,jsx,tsx}"
+        working-directory: frontend
 
       # === 7. Rust cargo check ===
       - name: Cargo check workspace
@@ -74,8 +81,10 @@ jobs:
         run: cargo test --workspace
 
       # === 11. Build Tauri ===
+      # CLI запускается из корня репозитория (рядом лежит src-tauri/).
+      # package.json для этого не нужен — npx сам скачает tauri-cli.
       - name: Build Tauri app
-        run: npm run tauri build
+        run: npx --yes "@tauri-apps/cli@^2" build
 
       # === 12. Upload artifacts ===
       - name: Upload installer artifacts
