@@ -757,17 +757,21 @@ async function openEventCalendar(eventId) {
   }
 }
 async function catalogSearch() {
-  const query = document.getElementById("catalog-query")?.value.trim();
-  const type = document.getElementById("catalog-type")?.value || "all";
-  if (!query) {
-    notify("Введи название для поиска");
-    return;
-  }
-  state.catalogQuery = query;
-  state.catalogResults = await api.searchCatalog(query, type);
-  renderAddModal();
-  if (!state.catalogResults.length)
-    notify("Совпадений не найдено — можно добавить вручную");
+  const query = document.getElementById("catalog-query")?.value.trim() || state.catalogQuery.trim();
+  if (!query) { notify("Введи название произведения"); return; }
+  state.catalogQuery = query; state.catalogResults = []; renderAddModal();
+  const button = document.getElementById("catalog-search-form")?.querySelector("button");
+  if (button) { button.disabled = true; button.textContent = "Ищем во всех каталогах…"; }
+  try { state.catalogResults = await api.searchCatalog(query, "all"); renderAddModal(); }
+  catch (err) { renderAddModal(); notify(errorMessage(err, "Не удалось выполнить поиск")); }
+}
+async function addCatalogResult(index) {
+  const found = state.catalogResults[Number(index)]; if (!found) return;
+  try {
+    await api.createItemFromCatalog(found, { status: "want", priority: 2 });
+    closeModal(); await refresh(); state.page = "library"; state.libraryType = "all"; state.libraryStatus = "all"; state.query = ""; await render();
+    notify("Добавлено в Книгау");
+  } catch (err) { notify(errorMessage(err, "Не удалось добавить произведение")); }
 }
 async function afterItemChange() {
   closeModal();
