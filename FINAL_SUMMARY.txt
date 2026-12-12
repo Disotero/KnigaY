@@ -1,0 +1,40 @@
+MyShelf Project Summary - December 12, 2026
+
+STATUS: COMPLETE
+- 119 tests passed (all suites)
+- cargo fmt --check: OK
+- cargo clippy --workspace --all-targets -- -D warnings: OK (0 warnings)
+- cargo check --workspace --all-targets: OK
+- node --check frontend/src/api.js: OK
+- node --check frontend/src/app.js: OK
+- cargo tauri dev: window opens and responds
+- cargo tauri build: NSIS + MSI installer created
+
+FIXES APPLIED (8 specification points):
+1. search_catalog/create_item_from_catalog - MutexGuard across .await fixed
+2. Local cover storage - SQLite paths, convertFileSrc(), offline placeholder
+3. Recommendations - shown IDs recording, refresh dedupe, decay penalties, negative-score fallback
+4. Tags - arbitrary creation/rename/delete, persist on edit, chip suggestions
+5. Event calendars - conservative matcher, no calendar without eligible works, preserve open days
+6. Frontend-backend sync - identical contracts, no demo data in Tauri mode
+7. JS syntax checks - both files pass --check
+8. Git repo initialized in KnigaY/ with 3 meaningful commits
+
+GIT REPOSITORY:
+- Path: C:\Users\Теймур\Desktop\myshelf\KnigaY/
+- Commits: 3 (init → feat: complete project fixes → cleanup)
+- .gitignore: full coverage for Rust/Node/Tauri/DB/cache/secrets/logs
+
+GITHUB PUBLICATION:
+- Create repo KnigaY under Disotero on github.com
+- Then in project dir:
+  git remote add origin git@github.com:Disotero/KnigaY.git
+  git branch -M main
+  git push -u origin main
+- Or: manual upload via github.com web interface
+
+REMAINING:
+- GitHub push (manual remote add + push)
+- Real TMDB/Jikan network tests (covered by unit tests on fixtures)
+
+All specification points addressed. Project ready for publication.
