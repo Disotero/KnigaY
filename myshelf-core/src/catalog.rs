@@ -139,6 +139,8 @@ impl CatalogConfig {
 pub async fn search_catalog_remote(config: &CatalogConfig, query: &str, item_type: Option<&str>) -> Result<Vec<CatalogItem>> {
     let query = validate_query(query)?;
     let requested = item_type.filter(|t| *t != "all");
+    if let Some(id) = extract_steam_app_id(query) { return steam_item_by_id(&id).await.map(|item| vec![item]); }
+    if let Some(id) = extract_imdb_id(query) { if let Ok(item) = cinemeta_item_by_imdb(&id).await { return Ok(vec![item]); } }
     let mut combined = Vec::new();
     let wants = |kind: &str| requested.is_none() || requested == Some(kind);
     if wants("movie") || wants("series") {
@@ -337,6 +339,47 @@ async fn steam_search(query: &str) -> Result<Vec<CatalogItem>> {
         items.push(CatalogItem { title: title.into(), original_title: None, item_type: "game".into(), year: None, description: None, cover, genres: Vec::new(), runtime: None, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "steam".into(), provider_id: id.clone(), source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")) });
     }
     Ok(items)
+}
+fn extract_steam_app_id(query: &str) -> Option<String> {
+    let start = query.find("/app/")? + 5;
+    let digits: String = query[start..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() { None } else { Some(digits) }
+}
+
+fn extract_imdb_id(query: &str) -> Option<String> {
+    let start = query.find("tt")?;
+    let digits = query[start + 2..].chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits < 5 { None } else { Some(query[start..start + 2 + digits].to_string()) }
+}
+
+#[cfg(feature = "network")]
+async fn cinemeta_item_by_imdb(id: &str) -> Result<CatalogItem> {
+    for kind in ["movie", "series"] {
+        let url = format!("{CINEMETA_BASE}/meta/{kind}/{id}.json");
+        let response = http_client()?.get(&url).send().await?;
+        if !response.status().is_success() { continue; }
+        let body: serde_json::Value = response.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+        if let Some(meta) = body.get("meta") {
+            let title = meta.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+            if title.is_empty() { continue; }
+            let year = meta.get("year").and_then(|v| v.as_str()).and_then(|v| v.get(..4)).and_then(|v| v.parse::<i64>().ok());
+            let genres = meta.get("genres").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect()).unwrap_or_default();
+            return Ok(CatalogItem { title: title.into(), original_title: None, item_type: kind.into(), year, description: meta.get("description").and_then(|v| v.as_str()).map(str::to_string), cover: meta.get("poster").and_then(|v| v.as_str()).map(str::to_string), genres, runtime: meta.get("runtime").and_then(|v| v.as_str()).and_then(parse_runtime), pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "cinemeta".into(), provider_id: id.into(), source_url: Some(format!("https://www.imdb.com/title/{id}/")) });
+        }
+    }
+    Err(MyShelfError::Catalog("Карточка IMDb не найдена".into()))
+}
+
+#[cfg(feature = "network")]
+async fn steam_item_by_id(id: &str) -> Result<CatalogItem> {
+    let url = format!("{STEAM_STORE_BASE}/api/appdetails?appids={id}&l=russian&cc=de");
+    let response: serde_json::Value = http_client()?.get(&url).send().await?.error_for_status()?.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+    let data = response.get(id).and_then(|v| v.get("data")).ok_or_else(|| MyShelfError::Catalog("Steam не вернул данные игры".into()))?;
+    let title = data.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+    if title.is_empty() { return Err(MyShelfError::Catalog("Steam не вернул название игры".into())); }
+    let year = data.pointer("/release_date/date").and_then(|v| v.as_str()).and_then(|v| v.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>().parse::<i64>().ok());
+    let genres = data.get("genres").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.get("description").and_then(|x| x.as_str())).map(str::to_string).collect()).unwrap_or_default();
+    Ok(CatalogItem { title: title.into(), original_title: None, item_type: "game".into(), year, description: data.get("short_description").and_then(|v| v.as_str()).map(str::to_string), cover: data.get("header_image").and_then(|v| v.as_str()).map(str::to_string), genres, runtime: None, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "steam".into(), provider_id: id.into(), source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")) })
 }
 // ---- Jikan (MyAnimeList) ----
 
