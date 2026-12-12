@@ -40,3 +40,56 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .loading{display:flex;justify-content:center;align-items:center;min-height:180px;color:var(--muted);font-size:11px}.skeleton{background:linear-gradient(90deg,#202226,#2b2d31,#202226);background-size:200% 100%;animation:shimmer 1.4s infinite}@keyframes shimmer{to{background-position:-200% 0}}
 @media(max-width:450px){.desktop-stage{background:#111214}.app-window{width:100vw;height:100dvh;max-height:none;box-shadow:none}.view{padding-left:15px;padding-right:15px}}
 @media(max-height:700px){.hero{height:225px}.poster{height:125px}.view{padding-top:9px}}
+
+
+/* KnigaY desktop polish: reliable drag strip, neutral frame and predictable filters. */
+.window-drag-strip{
+  position:absolute;z-index:12;top:0;left:0;right:0;height:24px;
+  background:linear-gradient(180deg,rgba(18,19,21,.98),rgba(18,19,21,.78));
+  border-bottom:1px solid rgba(230,220,204,.07);
+}
+.app-window{
+  border:1px solid rgba(198,167,126,.13);
+  outline:0;
+  box-shadow:0 18px 70px rgba(0,0,0,.48);
+}
+.view{padding-top:31px}
+.topline{min-height:34px}
+.filter-line{
+  display:flex;flex-wrap:wrap;gap:6px;
+  overflow:visible;white-space:normal;
+  padding:0;margin:0;
+}
+.filter-line .select-filter{
+  flex:0 0 auto;max-width:100%;
+  white-space:nowrap;line-height:1.2;
+}
+.filter-line + .filter-line{margin-top:7px!important}
+.bottom-nav{
+  height:72px;
+  background:rgba(13,14,16,.985);
+  border-top:1px solid rgba(230,220,204,.18);
+  box-shadow:0 -8px 24px rgba(0,0,0,.28);
+}
+.nav-item{
+  flex:1 1 20%;max-width:none;min-width:0;
+  min-height:58px;gap:5px;padding:8px 2px 7px;
+  color:#a3a4a8;font-size:9px;font-weight:600;
+  letter-spacing:.05px;
+}
+.nav-icon{
+  display:grid;place-items:center;
+  width:24px;height:24px;font-size:20px;line-height:1;
+  color:#b8b9bc;
+}
+.nav-item.active{color:#f0c49b}
+.nav-item.active .nav-icon{color:#ef9a60}
+.nav-item:focus-visible{outline:2px solid var(--sand);outline-offset:-3px;border-radius:7px}
+@media(max-width:450px){
+  .view{padding-top:31px}
+  .filter-line .select-filter{font-size:9px;padding:6px 8px}
+}
+@media(max-width:390px){
+  .filter-line .select-filter{font-size:8px;padding:6px 6px}
+  .nav-item{font-size:8px}
+}
