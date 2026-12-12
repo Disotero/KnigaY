@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "MyShelf",
+  "productName": "Книгау",
   "version": "1.0.0",
-  "identifier": "com.myshelf.app",
+  "identifier": "ru.knigay.desktop",
   "build": {
     "frontendDist": "../frontend/dist",
     "devUrl": null,
@@ -13,7 +13,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "MyShelf",
+        "title": "Книгау",
         "width": 450,
         "height": 800,
         "minWidth": 380,
