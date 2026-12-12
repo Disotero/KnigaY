@@ -3,17 +3,7 @@
   "version": "1.0.0",
   "description": "MyShelf frontend - Tauri 2 + Rust + SQLite application",
   "type": "module",
-  "main": "index.js",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
     "check": "node --check"
-  },
-  "dependencies": {
-    "interfont": "^4.0.0",
-    "lucide": "^0.293.0"
-  },
-  "devDependencies": {
-    "vite": "^5.0.0"
   }
 }
