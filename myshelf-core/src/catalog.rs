@@ -378,14 +378,76 @@ async fn cinemeta_item_by_imdb(id: &str) -> Result<CatalogItem> {
 #[cfg(feature = "network")]
 async fn steam_item_by_id(id: &str) -> Result<CatalogItem> {
     let url = format!("{STEAM_STORE_BASE}/api/appdetails?appids={id}&l=russian&cc=de");
-    let response: serde_json::Value = http_client()?.get(&url).send().await?.error_for_status()?.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
-    let data = response.get(id).and_then(|v| v.get("data")).ok_or_else(|| MyShelfError::Catalog("Steam не вернул данные игры".into()))?;
-    let title = data.get("name").and_then(|v| v.as_str()).unwrap_or_default();
-    if title.is_empty() { return Err(MyShelfError::Catalog("Steam не вернул название игры".into())); }
-    let year = data.pointer("/release_date/date").and_then(|v| v.as_str()).and_then(|v| v.chars().rev().take(4).collect::<String>().chars().rev().collect::<String>().parse::<i64>().ok());
-    let genres = data.get("genres").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.get("description").and_then(|x| x.as_str())).map(str::to_string).collect()).unwrap_or_default();
-    Ok(CatalogItem { title: title.into(), original_title: None, item_type: "game".into(), year, description: data.get("short_description").and_then(|v| v.as_str()).map(str::to_string), cover: data.get("header_image").and_then(|v| v.as_str()).map(str::to_string), genres, runtime: None, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "steam".into(), provider_id: id.into(), source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")) })
+    let response: serde_json::Value = http_client()?
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+    let data = response
+        .get(id)
+        .and_then(|v| v.get("data"))
+        .ok_or_else(|| MyShelfError::Catalog("Steam не вернул данные игры".into()))?;
+    let title = data
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if title.is_empty() {
+        return Err(MyShelfError::Catalog(
+            "Steam не вернул название игры".into(),
+        ));
+    }
+    let year = data
+        .pointer("/release_date/date")
+        .and_then(|v| v.as_str())
+        .and_then(|v| {
+            v.chars()
+                .rev()
+                .take(4)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
+                .parse::<i64>()
+                .ok()
+        });
+    let genres = data
+        .get("genres")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.get("description").and_then(|x| x.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CatalogItem {
+        title: title.into(),
+        original_title: None,
+        item_type: "game".into(),
+        year,
+        description: data
+            .get("short_description")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        cover: data
+            .get("header_image")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        genres,
+        runtime: None,
+        pages: None,
+        total_chapters: None,
+        total_episodes: None,
+        seasons: None,
+        provider: "steam".into(),
+        provider_id: id.into(),
+        source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")),
+    })
 }
+
 // ---- Jikan (MyAnimeList) ----
 
 #[cfg(feature = "network")]
