@@ -4,6 +4,11 @@
   "description": "MyShelf frontend - Tauri 2 + Rust + SQLite application",
   "type": "module",
   "scripts": {
+    "dev": "vite",
+    "build": "vite build",
     "check": "node --check"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0"
   }
 }
