@@ -7,6 +7,7 @@ const TYPE_LABELS = {
   manga: "Манга",
   book: "Книга",
   video: "Видео",
+  game: "Игра",
 };
 const STATUS_LABELS = {
   want: "Хочу",
@@ -456,7 +457,7 @@ function closeModal() {
 }
 function openAdd(prefill = null) {
   state.draft = prefill ? { ...prefill } : null;
-  state.modalTab = "manual";
+  state.modalTab = prefill ? "manual" : "catalog";
   state.catalogResults = [];
   state.catalogQuery = "";
   renderAddModal();
@@ -624,6 +625,12 @@ async function handleClick(e) {
       closeModal();
     } else if (action === "catalog-search") {
       await catalogSearch();
+    } else if (action === "catalog-add") {
+      await addCatalogResult(button.dataset.index);
+    } else if (action === "manual-add") {
+      state.modalTab = "manual"; state.draft = null; renderAddModal();
+    } else if (action === "back-catalog") {
+      state.modalTab = "catalog"; state.draft = null; renderAddModal();
     }
     // Выбор результата каталога: форма предзаполняется, но метаданные
     // провайдера (provider, providerId, sourceUrl, originalTitle) сохраняются
@@ -813,6 +820,11 @@ async function afterItemChange() {
 }
 
 async function handleSubmit(e) {
+  if (e.target.id === "catalog-search-form") {
+    e.preventDefault();
+    await catalogSearch();
+    return;
+  }
   if (e.target.id !== "item-form") return;
   e.preventDefault();
   const f = new FormData(e.target);
