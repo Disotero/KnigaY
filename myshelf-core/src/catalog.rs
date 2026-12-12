@@ -331,12 +331,16 @@ async fn steam_search(query: &str) -> Result<Vec<CatalogItem>> {
     let response: serde_json::Value = http_client()?.get(&url).header("Accept", "application/json").send().await?.error_for_status()?.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
     let entries = response.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mut items = Vec::new();
-    for entry in entries.into_iter().take(8) {
+    for entry in entries.into_iter().take(5) {
         let id = entry.get("id").and_then(|v| v.as_i64()).map(|v| v.to_string()).unwrap_or_default();
         let title = entry.get("name").and_then(|v| v.as_str()).unwrap_or_default();
         if id.is_empty() || title.is_empty() { continue; }
-        let cover = entry.get("tiny_image").and_then(|v| v.as_str()).map(str::to_string);
-        items.push(CatalogItem { title: title.into(), original_title: None, item_type: "game".into(), year: None, description: None, cover, genres: Vec::new(), runtime: None, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "steam".into(), provider_id: id.clone(), source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")) });
+        if let Ok(details) = steam_item_by_id(&id).await {
+            items.push(details);
+        } else {
+            let cover = entry.get("tiny_image").and_then(|v| v.as_str()).map(str::to_string);
+            items.push(CatalogItem { title: title.into(), original_title: None, item_type: "game".into(), year: None, description: None, cover, genres: Vec::new(), runtime: None, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "steam".into(), provider_id: id.clone(), source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")) });
+        }
     }
     Ok(items)
 }
