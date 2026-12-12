@@ -17,6 +17,8 @@ const TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w500";
 const JIKAN_BASE: &str = "https://api.jikan.moe/v4";
 const OPENLIB_BASE: &str = "https://openlibrary.org";
 const OPENLIB_COVER_BASE: &str = "https://covers.openlibrary.org";
+const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
+const STEAM_STORE_BASE: &str = "https://store.steampowered.com";
 const REQUEST_TIMEOUT_SECONDS: u64 = 12;
 const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 const ALLOWED_COVER_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
@@ -27,6 +29,7 @@ fn provider_for_type(item_type: &str) -> Option<&'static str> {
         "movie" | "series" => Some("tmdb"),
         "anime" | "manga" => Some("jikan"),
         "book" => Some("openlibrary"),
+        "game" => Some("steam"),
         // Универсального поиска видео не существует — только ручной ввод.
         "video" => None,
         _ => None,
@@ -133,62 +136,39 @@ impl CatalogConfig {
 /// короткими блокировками (иначе future не был бы `Send`: guard нельзя
 /// держать через `.await`).
 #[cfg(feature = "network")]
-pub async fn search_catalog_remote(
-    config: &CatalogConfig,
-    query: &str,
-    item_type: Option<&str>,
-) -> Result<Vec<CatalogItem>> {
+pub async fn search_catalog_remote(config: &CatalogConfig, query: &str, item_type: Option<&str>) -> Result<Vec<CatalogItem>> {
     let query = validate_query(query)?;
-
-    let requested_type = item_type.filter(|t| *t != "all");
-    match requested_type.and_then(provider_for_type) {
-        Some("tmdb") => {
-            let key = config.tmdb_key.as_deref().ok_or_else(|| {
-                MyShelfError::Catalog(
-                    "TMDB требует API key. Добавь ключ в файл tmdb.key рядом с базой \
-                     или в переменную MYSELF_TMDB_API_KEY."
-                        .into(),
-                )
-            })?;
-            Ok(tmdb_search(query, requested_type.unwrap(), key).await?)
-        }
-        Some("jikan") => Ok(jikan_search(query, requested_type.unwrap()).await?),
-        Some("openlibrary") => Ok(openlibrary_search(query).await?),
-        // «Любой» тип: спросим все применимые каталоги и объединим результаты.
-        _ => {
-            let mut combined: Vec<CatalogItem> = Vec::new();
-            if config.tmdb_key.is_some() {
-                for kind in ["movie", "series"] {
-                    if let Ok(mut found) =
-                        tmdb_search(query, kind, config.tmdb_key.as_deref().unwrap_or_default())
-                            .await
-                    {
-                        combined.append(&mut found);
-                    }
+    let requested = item_type.filter(|t| *t != "all");
+    let mut combined = Vec::new();
+    let wants = |kind: &str| requested.is_none() || requested == Some(kind);
+    if wants("movie") || wants("series") {
+        for kind in ["movie", "series"] {
+            if wants(kind) {
+                if let Ok(mut found) = cinemeta_search(query, kind).await { combined.append(&mut found); }
+                if let Some(key) = config.tmdb_key.as_deref() {
+                    if let Ok(mut found) = tmdb_search(query, kind, key).await { combined.append(&mut found); }
                 }
             }
-            for kind in ["anime", "manga"] {
-                if let Ok(mut found) = jikan_search(query, kind).await {
-                    combined.append(&mut found);
-                }
-            }
-            if let Ok(mut found) = openlibrary_search(query).await {
-                combined.append(&mut found);
-            }
-            combined.truncate(20);
-            if combined.is_empty() {
-                let hint = if config.tmdb_key.is_none() {
-                    "Ничего не найдено. Для фильмов и сериалов настроен ли TMDB API key?"
-                } else {
-                    "Ничего не найдено в доступных каталогах"
-                };
-                return Err(MyShelfError::Catalog(hint.into()));
-            }
-            Ok(combined)
         }
     }
+    if wants("anime") || wants("manga") {
+        for kind in ["anime", "manga"] { if wants(kind) { if let Ok(mut found) = jikan_search(query, kind).await { combined.append(&mut found); } } }
+    }
+    if wants("book") { if let Ok(mut found) = openlibrary_search(query).await { combined.append(&mut found); } }
+    if wants("game") { if let Ok(mut found) = steam_search(query).await { combined.append(&mut found); } }
+    let normalized = query.to_lowercase();
+    combined.sort_by_key(|item| {
+        let title = item.title.to_lowercase();
+        let original = item.original_title.as_deref().unwrap_or("").to_lowercase();
+        if title == normalized || original == normalized { 0 }
+        else if title.starts_with(&normalized) || original.starts_with(&normalized) { 1 } else { 2 }
+    });
+    let mut seen = std::collections::HashSet::new();
+    combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
+    combined.truncate(30);
+    if combined.is_empty() { return Err(MyShelfError::Catalog("Ничего не найдено. Попробуй другое название.".into())); }
+    Ok(combined)
 }
-
 /// Скачивает обложку в локальный кеш и возвращает абсолютный путь к файлу.
 /// Frontend преобразует его через `convertFileSrc()` в URL asset-протокола.
 /// В SQLite сохраняется именно локальный путь, поэтому обложка доступна
@@ -313,6 +293,51 @@ async fn tmdb_search(query: &str, item_type: &str, api_key: &str) -> Result<Vec<
     Ok(items)
 }
 
+// Keyless movie/series search via the public Cinemeta catalog.
+#[cfg(feature = "network")]
+async fn cinemeta_search(query: &str, item_type: &str) -> Result<Vec<CatalogItem>> {
+    let url = format!("{CINEMETA_BASE}/catalog/{item_type}/top/search={}.json", urlencode(query));
+    let response: serde_json::Value = http_client()?.get(&url).send().await?.error_for_status()?.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+    let entries = response.get("metas").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut items = Vec::new();
+    for entry in entries.into_iter().take(12) {
+        let title = entry.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+        let id = entry.get("imdb_id").or_else(|| entry.get("id")).and_then(|v| v.as_str()).unwrap_or_default();
+        if title.is_empty() || id.is_empty() { continue; }
+        let year = entry.get("year").and_then(|v| v.as_str()).or_else(|| entry.get("releaseInfo").and_then(|v| v.as_str())).and_then(|v| v.get(..4)).and_then(|v| v.parse::<i64>().ok());
+        let genres = entry.get("genres").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect()).unwrap_or_default();
+        let runtime = entry.get("runtime").and_then(|v| v.as_str()).and_then(parse_runtime);
+        items.push(CatalogItem { title: title.into(), original_title: None, item_type: item_type.into(), year, description: entry.get("description").and_then(|v| v.as_str()).map(str::to_string), cover: entry.get("poster").and_then(|v| v.as_str()).map(str::to_string), genres, runtime, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "cinemeta".into(), provider_id: id.into(), source_url: Some(format!("https://www.imdb.com/title/{id}/")) });
+    }
+    Ok(items)
+}
+
+fn parse_runtime(raw: &str) -> Option<i64> {
+    let value = raw.trim();
+    if let Some((hours, rest)) = value.split_once('h') {
+        let h = hours.trim().parse::<i64>().ok()?;
+        let m = rest.trim().trim_end_matches("min").trim().parse::<i64>().unwrap_or(0);
+        return Some(h * 60 + m);
+    }
+    value.split_whitespace().find_map(|part| part.parse::<i64>().ok())
+}
+
+// Steam Store search is public and does not require a developer key.
+#[cfg(feature = "network")]
+async fn steam_search(query: &str) -> Result<Vec<CatalogItem>> {
+    let url = format!("{STEAM_STORE_BASE}/api/storesearch/?term={}&l=russian&cc=de", urlencode(query));
+    let response: serde_json::Value = http_client()?.get(&url).header("Accept", "application/json").send().await?.error_for_status()?.json().await.map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+    let entries = response.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut items = Vec::new();
+    for entry in entries.into_iter().take(8) {
+        let id = entry.get("id").and_then(|v| v.as_i64()).map(|v| v.to_string()).unwrap_or_default();
+        let title = entry.get("name").and_then(|v| v.as_str()).unwrap_or_default();
+        if id.is_empty() || title.is_empty() { continue; }
+        let cover = entry.get("tiny_image").and_then(|v| v.as_str()).map(str::to_string);
+        items.push(CatalogItem { title: title.into(), original_title: None, item_type: "game".into(), year: None, description: None, cover, genres: Vec::new(), runtime: None, pages: None, total_chapters: None, total_episodes: None, seasons: None, provider: "steam".into(), provider_id: id.clone(), source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")) });
+    }
+    Ok(items)
+}
 // ---- Jikan (MyAnimeList) ----
 
 #[cfg(feature = "network")]
@@ -791,6 +816,8 @@ mod tests {
         assert_eq!(parse_jikan_duration("24 min per ep"), Some(24));
         assert_eq!(parse_jikan_duration("1 hr 52 min"), Some(112));
         assert_eq!(parse_jikan_duration("unknown"), None);
+        assert_eq!(parse_runtime("2h 15min"), Some(135));
+        assert_eq!(parse_runtime("95 min"), Some(95));
     }
 
     #[test]
@@ -800,6 +827,7 @@ mod tests {
         assert_eq!(provider_for_type("anime"), Some("jikan"));
         assert_eq!(provider_for_type("manga"), Some("jikan"));
         assert_eq!(provider_for_type("book"), Some("openlibrary"));
+        assert_eq!(provider_for_type("game"), Some("steam"));
         assert_eq!(provider_for_type("video"), None);
         assert_eq!(provider_for_type("all"), None);
     }
