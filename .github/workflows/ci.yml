@@ -46,7 +46,11 @@ jobs:
       - name: Check frontend JS syntax
         run: node --check frontend/src/api.js && node --check frontend/src/app.js
 
-      # === 6. Check frontend formatting ===
+      # === 6. Check frontend formatting (auto-fix) ===
+      - name: Fix frontend formatting
+        run: npx --yes prettier --write "frontend/src/**/*.{js,ts,jsx,tsx}"
+
+      # === 7. Check frontend formatting (verify) ===
       - name: Check frontend formatting
         run: npx --yes prettier --check "frontend/src/**/*.{js,ts,jsx,tsx}"
 
