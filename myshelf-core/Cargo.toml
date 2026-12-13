@@ -3,7 +3,7 @@ name = "myshelf-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "MyShelf business logic: SQLite storage, recommendations, advent, catalog, backup"
+description = "KnigaY core: SQLite storage, recommendations, calendars, catalog and backup"
 
 [dependencies]
 serde.workspace = true

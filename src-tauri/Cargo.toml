@@ -3,7 +3,7 @@ name = "myshelf-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "MyShelf — Tauri 2 desktop shell"
+description = "KnigaY — Tauri 2 desktop application"
 
 [lib]
 name = "myshelf_app"

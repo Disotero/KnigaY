@@ -1,8 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect x="4" y="4" width="56" height="56" rx="15" fill="#17191b"/>
-  <path d="M13 18.5c7-2.8 13.2-1.6 19 2.8v26c-5.8-4.4-12-5.6-19-2.8z" fill="#d9b78c"/>
-  <path d="M51 18.5c-7-2.8-13.2-1.6-19 2.8v26c5.8-4.4 12-5.6 19-2.8z" fill="#ef9860"/>
-  <path d="M32 21.3v26" stroke="#27211b" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M19 26.5c3.5-.8 6.5-.3 9 1.2M19 33c3.5-.8 6.5-.3 9 1.2M45 26.5c-3.5-.8-6.5-.3-9 1.2M45 33c-3.5-.8-6.5-.3-9 1.2" fill="none" stroke="#28211b" stroke-width="1.7" stroke-linecap="round"/>
-  <path d="M32 12v4M26 14l2.5 3M38 14l-2.5 3" stroke="#efc99d" stroke-width="1.7" stroke-linecap="round"/>
+  <path d="M12 17.5c7-2.8 13.3-1.6 20 2.8v27c-6.7-4.4-13-5.6-20-2.8z" fill="none" stroke="#ded5c5" stroke-width="2.7" stroke-linejoin="round"/>
+  <path d="M52 17.5c-7-2.8-13.3-1.6-20 2.8v27c6.7-4.4 13-5.6 20-2.8z" fill="none" stroke="#d88958" stroke-width="2.7" stroke-linejoin="round"/>
+  <path d="M32 20.5v26" stroke="#ded5c5" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M17 25.5c3.5-.8 7-.3 10 1.2M17 33c3.5-.8 7-.3 10 1.2M47 25.5c-3.5-.8-7-.3-10 1.2M47 33c-3.5-.8-7-.3-10 1.2" fill="none" stroke="#b9ab96" stroke-width="1.7" stroke-linecap="round"/>
 </svg>

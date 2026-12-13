@@ -1,3 +1,14 @@
+# Changelog
+
+## v1.1.2 — 2026-12-13
+
+- Replaced star/sparkle glyphs with a consistent restrained SVG icon set.
+- Standardized typography on the Windows system UI font stack and improved small-text readability.
+- Renamed the visible application and installer product to KnigaY; preserved the existing data directory identifier.
+- Automatic catalog lookup starts while typing; the result action is simply “Добавить”.
+- Missing or unavailable artwork now shows a clear “Нет обложки” placeholder instead of a broken-image icon.
+- Added CI checks for application branding, forbidden legacy labels, icon glyphs and installer filenames.
+
 # История изменений
 
 ## [1.1.0] — 2026-12-13
