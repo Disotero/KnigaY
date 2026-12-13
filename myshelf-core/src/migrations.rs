@@ -171,6 +171,37 @@ CREATE INDEX IF NOT EXISTS idx_catalog_query ON catalog_cache(query);
         -- записи ради упрощения схемы) — новые записи туда не пишутся.
         "#,
         ),
+        (
+            4,
+            "collections and item restore",
+            r#"
+        CREATE TABLE IF NOT EXISTS collections (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            description TEXT,
+            cover TEXT,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS collection_items (
+            collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+            added_at TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (collection_id, item_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_collection_items_item
+            ON collection_items(item_id);
+
+        -- Восстановление удалённых записей (undo): время удаления, чтобы
+        -- отличать недавно удалённые от давно удалённых.
+        ALTER TABLE media_items ADD COLUMN deleted_at TEXT;
+        UPDATE media_items SET deleted_at = updated_at WHERE deleted = 1;
+        "#,
+        ),
     ]
 }
 
@@ -236,6 +267,8 @@ pub mod tests {
             "catalog_cache",
             "event_calendar_entries",
             "user_events",
+            "collections",
+            "collection_items",
         ] {
             assert!(
                 tables.iter().any(|t| t == expected),

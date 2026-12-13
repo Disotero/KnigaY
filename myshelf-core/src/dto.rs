@@ -380,6 +380,41 @@ pub struct TagInfo {
     pub count: i64,
 }
 
+/// Пользовательская коллекция — подборка ссылок на произведения.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    pub position: i64,
+    pub item_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Создание/обновление коллекции из frontend-формы.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+}
+
+/// Коллекция с содержимым — для экрана просмотра коллекции.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionWithItems {
+    pub collection: Collection,
+    pub items: Vec<MediaItem>,
+}
+
 /// Аргументы create_user_event / update_user_event из frontend-формы.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

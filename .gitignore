@@ -15,6 +15,7 @@ yarn-error.log*
 
 # Build output
 /dist/
+frontend/dist/
 /build/
 
 # Local databases, caches and user data

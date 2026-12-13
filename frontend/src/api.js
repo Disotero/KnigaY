@@ -433,7 +433,8 @@ function getDemoState() {
           actions: [],
           userEvents: [],
           eventEntries: {},
-          version: 2,
+          collections: [],
+          version: 3,
         };
   // Совместимость с ранними demo-снапшотами.
   initial.userEvents = Array.isArray(initial.userEvents)
@@ -444,11 +445,16 @@ function getDemoState() {
       ? initial.eventEntries
       : {};
   initial.actions = Array.isArray(initial.actions) ? initial.actions : [];
+  initial.collections = Array.isArray(initial.collections)
+    ? initial.collections
+    : [];
+  // Мягко удалённые записи (undo) остаются в состоянии — их фильтруют
+  // выдачи (bootstrap/listItems/getCollection); restoreItem снимает метку.
   initial.preferences = {
     ...deepCopy(seedPreferences),
     ...(initial.preferences || {}),
   };
-  initial.version = 2;
+  initial.version = 3;
   saveDemoState(initial);
   return initial;
 }
@@ -1148,10 +1154,11 @@ export const api = {
         priority: calendar.priority,
       }),
     );
+    const live = s.items.filter((x) => !x.deletedAt);
     return {
-      items: deepCopy(s.items),
+      items: deepCopy(live),
       preferences: deepCopy(s.preferences),
-      stats: statsOf(s.items),
+      stats: statsOf(live),
       seasonal: seasonalCalendar(s),
       activeEvents,
       userEvents: s.userEvents.map((event) => deepCopy(event)),
@@ -1168,7 +1175,7 @@ export const api = {
           query: filters.query || null,
         },
       });
-    let items = getDemoState().items;
+    let items = getDemoState().items.filter((x) => !x.deletedAt);
     const type = filters.type || filters.itemType;
     if (type && type !== "all") items = items.filter((x) => x.type === type);
     if (filters.status && filters.status !== "all")
@@ -1219,14 +1226,6 @@ export const api = {
       Object.assign(item, patch);
       item.updatedAt = nowISO();
       return deepCopy(item);
-    });
-  },
-
-  async deleteItem(id) {
-    if (this.isTauri()) return await invoke("delete_item", { id });
-    return updateDemo((s) => {
-      s.items = s.items.filter((x) => x.id !== id);
-      return true;
     });
   },
 
@@ -1616,6 +1615,153 @@ export const api = {
         }
       }
       return changed;
+    });
+  },
+
+  // ---- Коллекции (v1.1) ----
+  async listCollections() {
+    if (this.isTauri()) return await invoke("list_collections");
+    const s = getDemoState();
+    return s.collections
+      .slice()
+      .sort((a, b) => (a.position || 0) - (b.position || 0))
+      .map((c) => ({ ...deepCopy(c), itemCount: (c.itemIds || []).length }));
+  },
+
+  async getCollection(id) {
+    if (this.isTauri()) return await invoke("get_collection", { id });
+    const s = getDemoState();
+    const col = s.collections.find((c) => c.id === id);
+    if (!col) throw new Error("Коллекция не найдена");
+    const items = (col.itemIds || [])
+      .map((itemId) => s.items.find((x) => x.id === itemId))
+      .filter(Boolean)
+      .filter((x) => !x.deletedAt);
+    return {
+      collection: { ...deepCopy(col), itemCount: items.length },
+      items: deepCopy(items),
+    };
+  },
+
+  async createCollection(payload) {
+    if (this.isTauri()) return await invoke("create_collection", { payload });
+    return updateDemo((s) => {
+      const name = String(payload.name || "").trim();
+      if (!name) throw new Error("Название коллекции не может быть пустым");
+      if (name.length > 80)
+        throw new Error("Название коллекции длиннее 80 символов");
+      if (
+        s.collections.some(
+          (c) =>
+            c.name.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"),
+        )
+      )
+        throw new Error(`Коллекция «${name}» уже существует`);
+      const created = {
+        id: uid("col"),
+        name,
+        description: payload.description || null,
+        cover: payload.cover || null,
+        position: (s.collections.length || 0) + 1,
+        itemIds: [],
+        createdAt: nowISO(),
+        updatedAt: nowISO(),
+      };
+      s.collections.push(created);
+      return { ...deepCopy(created), itemCount: 0 };
+    });
+  },
+
+  async updateCollection(id, payload) {
+    if (this.isTauri())
+      return await invoke("update_collection", { id, payload });
+    return updateDemo((s) => {
+      const col = s.collections.find((c) => c.id === id);
+      if (!col) throw new Error("Коллекция не найдена");
+      const name = String(payload.name || "").trim();
+      if (!name) throw new Error("Название коллекции не может быть пустым");
+      if (
+        s.collections.some(
+          (c) =>
+            c.id !== id &&
+            c.name.toLocaleLowerCase("ru") === name.toLocaleLowerCase("ru"),
+        )
+      )
+        throw new Error(`Коллекция «${name}» уже существует`);
+      Object.assign(col, {
+        name,
+        description: payload.description ?? col.description,
+        cover: payload.cover ?? col.cover,
+        updatedAt: nowISO(),
+      });
+      return true;
+    });
+  },
+
+  async deleteCollection(id) {
+    if (this.isTauri()) return await invoke("delete_collection", { id });
+    return updateDemo((s) => {
+      s.collections = s.collections.filter((c) => c.id !== id);
+      return true;
+    });
+  },
+
+  async addItemToCollection(collectionId, itemId) {
+    if (this.isTauri())
+      return await invoke("add_item_to_collection", {
+        collectionId,
+        itemId,
+      });
+    return updateDemo((s) => {
+      const col = s.collections.find((c) => c.id === collectionId);
+      if (!col) throw new Error("Коллекция не найдена");
+      const item = demoItem(s, itemId);
+      if ((col.itemIds || []).includes(item.id))
+        throw new Error("Произведение уже в коллекции");
+      col.itemIds = [...(col.itemIds || []), item.id];
+      col.updatedAt = nowISO();
+      return true;
+    });
+  },
+
+  async removeItemFromCollection(collectionId, itemId) {
+    if (this.isTauri())
+      return await invoke("remove_item_from_collection", {
+        collectionId,
+        itemId,
+      });
+    return updateDemo((s) => {
+      const col = s.collections.find((c) => c.id === collectionId);
+      if (!col) throw new Error("Коллекция не найдена");
+      if (!(col.itemIds || []).includes(itemId))
+        throw new Error("Произведения нет в коллекции");
+      col.itemIds = col.itemIds.filter((x) => x !== itemId);
+      col.updatedAt = nowISO();
+      return true;
+    });
+  },
+
+  // ---- Undo удаления (v1.1) ----
+  async restoreItem(id) {
+    if (this.isTauri()) return await invoke("restore_item", { id });
+    return updateDemo((s) => {
+      const item = s.items.find((x) => x.id === id);
+      if (!item || !item.deletedAt) throw new Error("Произведение не найдено");
+      delete item.deletedAt;
+      item.updatedAt = nowISO();
+      return deepCopy(item);
+    });
+  },
+
+  async deleteItem(id) {
+    if (this.isTauri()) return await invoke("delete_item", { id });
+    return updateDemo((s) => {
+      const item = demoItem(s, id);
+      // Мягкое удаление в демо: запись помечается и уходит из выдач,
+      // но остаётся в состоянии — restore возвращает её на полку.
+      item.deletedAt = nowISO();
+      item.updatedAt = nowISO();
+      return true;
     });
   },
 

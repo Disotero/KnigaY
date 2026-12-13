@@ -167,3 +167,58 @@ fn open_event_day_contract() {
     assert!(repo.open_event_day("new_year", 10, &clock).is_err());
     let _ = item;
 }
+#[test]
+fn collection_and_restore_command_bodies_run_against_core() {
+    use myshelf_core::dto::CollectionInput;
+    let repo = repo();
+
+    // create_collection / list_collections / get_collection / add_item_to_collection
+    let col = repo
+        .create_collection(&CollectionInput {
+            name: "Зимний марафон".into(),
+            description: Some("Тёплые фильмы под плед".into()),
+            cover: None,
+        })
+        .unwrap();
+    let created = repo
+        .create_item(&ItemPayload {
+            title: Some("Клаус".into()),
+            item_type: Some("movie".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    repo.add_item_to_collection(&col.id, &created.id).unwrap();
+    let listed = repo.list_collections().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].item_count, 1);
+    let with_items = repo.get_collection(&col.id).unwrap();
+    assert_eq!(with_items.items[0].title, "Клаус");
+
+    // update_collection / remove_item_from_collection
+    repo.update_collection(
+        &col.id,
+        &CollectionInput {
+            name: "Зимний марафон 2026".into(),
+            description: None,
+            cover: None,
+        },
+    )
+    .unwrap();
+    repo.remove_item_from_collection(&col.id, &created.id)
+        .unwrap();
+    assert_eq!(
+        repo.get_collection(&col.id).unwrap().collection.item_count,
+        0
+    );
+
+    // delete_item + restore_item (undo): запись возвращается на полку.
+    repo.delete_item(&created.id).unwrap();
+    assert!(repo.get_item(&created.id).is_err());
+    let restored = repo.restore_item(&created.id).unwrap();
+    assert_eq!(restored.title, "Клаус");
+    assert!(repo.get_item(&created.id).is_ok());
+
+    // delete_collection
+    assert!(repo.delete_collection(&col.id).unwrap());
+    assert!(repo.list_collections().unwrap().is_empty());
+}
