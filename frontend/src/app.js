@@ -42,6 +42,8 @@ const state = {
   catalogSearchSequence: 0,
   catalogSearchError: "",
   catalogSearchLoading: false,
+  // Провайдеры, которые уже ответили в текущем поиске (для статуса).
+  catalogProvidersDone: [],
   draft: null,
   eventDraft: null,
   modalCalendar: null,
@@ -53,6 +55,7 @@ const state = {
   collectionPage: null,
   collectionDraft: null,
   addToCollectionItem: null,
+  refetchingCover: false,
 };
 const view = document.getElementById("view");
 const modalRoot = document.getElementById("modal-root");
@@ -363,6 +366,7 @@ function openEventModal(event = null) {
     ["manga", "Манга"],
     ["book", "Книги"],
     ["video", "Видео"],
+    ["game", "Игры"],
   ];
   const selectedTypes = e.itemTypes || [];
   openModal(`<div class="modal-head"><h2>${event ? "Изменить событие" : "Новое событие"}</h2><button class="close-btn" data-action="close-modal"></button></div>
@@ -497,6 +501,7 @@ function renderLibrary() {
     ["manga", "Манга"],
     ["book", "Книги"],
     ["video", "Видео"],
+    ["game", "Игры"],
   ];
   let items = state.items.filter(
     (x) =>
@@ -642,6 +647,7 @@ function closeModal() {
   state.catalogSearchTimer = null;
   state.catalogSearchSequence += 1;
   state.catalogSearchLoading = false;
+  state.catalogProvidersDone = [];
   modalRoot.innerHTML = "";
   state.modal = null;
   state.selectedItem = null;
@@ -658,6 +664,7 @@ function openAdd(prefill = null) {
   state.catalogQuery = "";
   state.catalogSearchError = "";
   state.catalogSearchLoading = false;
+  state.catalogProvidersDone = [];
   renderAddModal();
 }
 function catalogResultsMarkup() {
@@ -684,11 +691,14 @@ function catalogResultsMarkup() {
       )
       .join("");
   }
-  if (state.catalogSearchLoading) return '<div class="catalog-status">Ищем в каталогах…</div>';
+  if (state.catalogSearchLoading)
+    return '<div class="catalog-status">Ищем в каталогах…</div>';
   if (state.catalogSearchError) {
-    return '<div class="catalog-status catalog-status-error">' +
+    return (
+      '<div class="catalog-status catalog-status-error">' +
       esc(state.catalogSearchError) +
-      "</div>";
+      "</div>"
+    );
   }
   if (state.catalogQuery.trim().length >= 2) {
     return '<div class="catalog-status">Ничего не найдено. Попробуй другое название.</div>';
@@ -785,7 +795,7 @@ function openDetail(item) {
   <div class="detail-layout"><div class="detail-cover">${coverPreview(item, "detail-cover-image")}</div><div><h3 class="detail-title">${esc(item.title)}</h3><div class="detail-meta">${esc(metadata(item))}</div><div class="detail-desc">${esc(item.description || "Описание не добавлено.")}</div><div class="tag-list">${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}${(item.tags || []).map((t) => `<span class="tag" style="opacity:.8">#${esc(t)}</span>`).join("")}</div><div class="modal-note">Статус: ${esc(statusLabel(item.status))}${item.rating ? ` · Твоя оценка: ${item.rating}/10` : ""}</div></div></div>
   <div class="detail-actions"><button class="btn btn-primary" data-action="start-item" data-id="${esc(item.id)}">${item.status === "in_progress" ? "Продолжить" : "Начать"}</button><button class="btn" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button><button class="btn" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button><button class="btn" data-action="skip-item" data-id="${esc(item.id)}">Не сейчас</button></div>
   ${progressFields}<div class="settings-group"><h3>ТВОЯ ОЦЕНКА</h3><div class="rating-picker">${Array.from({ length: 10 }, (_, i) => `<button data-action="rating" data-value="${i + 1}" class="${state.rating === i + 1 ? "selected" : ""}">${i + 1}</button>`).join("")}</div><div class="field" style="margin-top:8px"><label>Личная заметка (необязательно)</label><textarea id="rating-note" placeholder="Что понравилось или запомнилось">${esc(item.ratingNote || "")}</textarea></div><button class="btn btn-primary btn-small" data-action="save-rating" data-id="${esc(item.id)}">Сохранить оценку</button></div>
-  <div class="form-actions"><button class="btn" data-action="add-to-collection" data-id="${esc(item.id)}">В коллекцию</button><button class="btn" data-action="edit-item" data-id="${esc(item.id)}">Изменить</button><button class="btn btn-danger" data-action="delete-item" data-id="${esc(item.id)}">Удалить</button></div>`);
+  <div class="form-actions"><button class="btn" data-action="add-to-collection" data-id="${esc(item.id)}">В коллекцию</button><button class="btn" data-action="edit-item" data-id="${esc(item.id)}">Изменить</button>${canRefetchCover(item) ? `<button class="btn" data-action="refetch-cover" data-id="${esc(item.id)}" ${state.refetchingCover ? "disabled" : ""}>${state.refetchingCover ? "Обновляем…" : "Обновить обложку"}</button>` : ""}<button class="btn btn-danger" data-action="delete-item" data-id="${esc(item.id)}">Удалить</button></div>`);
 }
 function openAdvent(calendar = state.seasonal) {
   const cal = calendar;
@@ -945,6 +955,8 @@ async function handleClick(e) {
       await refresh();
       openDetail(getItem(id));
       notify("Оценка сохранена");
+    } else if (action === "refetch-cover" && item) {
+      await refetchCover(item.id);
     } else if (action === "edit-item" && item) {
       closeModal();
       openAdd(item);
@@ -1136,36 +1148,89 @@ async function openEventCalendar(eventId) {
 }
 async function catalogSearch(queryOverride = null) {
   const query = String(
-    queryOverride ?? document.getElementById("catalog-query")?.value ?? state.catalogQuery,
+    queryOverride ??
+      document.getElementById("catalog-query")?.value ??
+      state.catalogQuery,
   ).trim();
   if (query.length < 2) {
     state.catalogResults = [];
+    state.catalogProvidersDone = [];
     state.catalogSearchError = query ? "Введи хотя бы два символа." : "";
     updateCatalogResults();
     return;
   }
 
-  const requestId = ++state.catalogSearchSequence;
+  // ID запроса: события и ответы с чужим ID игнорируются — новый запрос
+  // никогда не перезаписывается результатами старого (устаревшего).
+  const requestId = api.nextCatalogRequestId();
+  const sequence = ++state.catalogSearchSequence;
   state.catalogQuery = query;
   state.catalogResults = [];
+  state.catalogProvidersDone = [];
   state.catalogSearchError = "";
   state.catalogSearchLoading = true;
   updateCatalogResults();
 
   try {
-    const results = await api.searchCatalog(query, "all");
-    if (requestId !== state.catalogSearchSequence || query !== state.catalogQuery.trim()) return;
+    const results = await api.searchCatalog(query, "all", requestId);
+    if (
+      sequence !== state.catalogSearchSequence ||
+      query !== state.catalogQuery.trim()
+    )
+      return;
     state.catalogResults = Array.isArray(results) ? results : [];
     if (!state.catalogResults.length) {
       state.catalogSearchError = "Ничего не найдено. Попробуй другое название.";
     }
   } catch (err) {
-    if (requestId !== state.catalogSearchSequence || query !== state.catalogQuery.trim()) return;
-    state.catalogSearchError = errorMessage(err, "Каталоги сейчас недоступны. Проверь интернет и попробуй ещё раз.");
+    if (
+      sequence !== state.catalogSearchSequence ||
+      query !== state.catalogQuery.trim()
+    )
+      return;
+    state.catalogSearchError = errorMessage(
+      err,
+      "Каталоги сейчас недоступны. Проверь интернет и попробуй ещё раз.",
+    );
   } finally {
-    if (requestId === state.catalogSearchSequence) {
+    if (sequence === state.catalogSearchSequence) {
       state.catalogSearchLoading = false;
       updateCatalogResults();
+    }
+  }
+}
+
+// Потоковые результаты: источник ответил — карточки дорисовываются сразу,
+// не дожидаясь остальных каталогов. Событие чужого запроса игнорируется.
+async function handleCatalogProgress(payload) {
+  if (!payload || Number(payload.requestId) !== api._catalogRequestSeq) return;
+  if (!state.catalogSearchLoading) return;
+  const provider = String(payload.provider || "");
+  if (provider && !state.catalogProvidersDone.includes(provider)) {
+    state.catalogProvidersDone.push(provider);
+  }
+  updateCatalogStatus();
+}
+
+// Все источники завершились: скрываем спиннер (финальный список уже
+// отрисован по завершении invoke).
+async function handleCatalogDone(payload) {
+  if (!payload || Number(payload.requestId) !== api._catalogRequestSeq) return;
+  state.catalogSearchLoading = false;
+  updateCatalogResults();
+}
+
+// Строка статуса поиска: сколько источников уже ответило.
+function updateCatalogStatus() {
+  const target = modalRoot.querySelector(".catalog-status");
+  const done = state.catalogProvidersDone.length;
+  if (state.catalogSearchLoading) {
+    const text =
+      done > 0
+        ? `Ищем в каталогах… ${done} источник(ов) уже ответил(и)`
+        : "Ищем в каталогах…";
+    if (target) {
+      target.textContent = text;
     }
   }
 }
@@ -1439,6 +1504,37 @@ const detailObserver = new MutationObserver(() => {
   }
 });
 detailObserver.observe(modalRoot, { childList: true, subtree: true });
+
+function canRefetchCover(item) {
+  // Перезапрос обложки возможен только с внешним ID провайдера
+  // (добавлено из каталога): у ручных записей источника нет.
+  return Boolean(item?.externalId && item?.externalProvider);
+}
+async function refetchCover(id) {
+  const item = getItem(id);
+  if (!item || state.refetchingCover) return;
+  state.refetchingCover = true;
+  openDetail(item); // кнопка уходит в «Обновляем…»
+  try {
+    const updated = await api.refetchItemCover(id);
+    await refresh();
+    openDetail(getItem(id) || updated);
+    if (updated && updated.cover && updated.cover !== item.cover) {
+      notify("Обложка обновлена");
+    } else {
+      notify("Обложку обновить не удалось — источник недоступен");
+    }
+  } catch (err) {
+    notify(errorMessage(err, "Не удалось обновить обложку"));
+  } finally {
+    state.refetchingCover = false;
+  }
+}
+
+// Подписка на потоковые события поиска каталога: результаты приходят
+// по мере готовности источников (catalog:progress/catalog:done из Rust).
+// Обработчики сами фильтруют чужие requestId, поэтому подписка глобальна.
+api.listenCatalogEvents(handleCatalogProgress, handleCatalogDone);
 
 async function init() {
   view.innerHTML = '<div class="loading">Открываем твою полку…</div>';

@@ -2,7 +2,7 @@
 //! обновление старой БД без потери данных, деградация каталогов без сети,
 //! полный контур «оценка → действие → рекомендации».
 
-use myshelf_core::catalog::{self, CatalogConfig};
+use myshelf_core::catalog::{self, CatalogConfig, CatalogUrls};
 use myshelf_core::dto::{CatalogItem, ItemPayload, RecommendationContext};
 use myshelf_core::repository::Repository;
 use serde_json::json;
@@ -84,6 +84,7 @@ fn offline_addition_works_without_catalog() {
     let dir = tempfile::tempdir().unwrap();
     let config = CatalogConfig {
         tmdb_key: None,
+        urls: CatalogUrls::default(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
     };
     let repo = Repository::open_in_memory().unwrap();
@@ -244,6 +245,7 @@ fn cover_cache_rejects_non_http_as_noop() {
     let dir = tempfile::tempdir().unwrap();
     let config = CatalogConfig {
         tmdb_key: None,
+        urls: CatalogUrls::default(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
     };
     let item = Repository::open_in_memory().unwrap();

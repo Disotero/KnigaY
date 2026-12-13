@@ -1100,7 +1100,7 @@ function eventPayloadFromInput(event) {
       "У события должен быть хотя бы один тег, жанр или ключевое слово",
     );
   const itemTypes = (event.itemTypes || []).filter((t) =>
-    ["movie", "series", "anime", "manga", "book", "video"].includes(t),
+    ["movie", "series", "anime", "manga", "book", "video", "game"].includes(t),
   );
   return {
     name,
@@ -1332,9 +1332,38 @@ export const api = {
     return updateDemo((s) => demoRecommendations(s, context));
   },
 
-  async searchCatalog(query, type = "all") {
+  // requestSeq — источник монотонных ID запросов каталога: frontend
+  // игнорирует события и результаты «чужих» (устаревших) запросов.
+  _catalogRequestSeq: 0,
+
+  nextCatalogRequestId() {
+    this._catalogRequestSeq = (this._catalogRequestSeq || 0) + 1;
+    return this._catalogRequestSeq;
+  },
+
+  // Подписка на потоковые события поиска (Tauri 2 events). onProgress
+  // вызывается по мере готовности источников, onDone — по завершении.
+  // Ничего не делает вне Tauri (браузерный demo работает без событий).
+  listenCatalogEvents(onProgress, onDone) {
+    const events = window.__TAURI__?.event;
+    if (!events?.listen) return () => {};
+    const unsubs = [];
+    unsubs.push(
+      events.listen("catalog:progress", (event) => onProgress(event.payload)),
+    );
+    unsubs.push(
+      events.listen("catalog:done", (event) => onDone(event.payload)),
+    );
+    return () => unsubs.forEach((u) => u?.());
+  },
+
+  async searchCatalog(query, type = "all", requestId = null) {
     if (this.isTauri())
-      return await invoke("search_catalog", { query, itemType: type });
+      return await invoke("search_catalog", {
+        query,
+        itemType: type,
+        requestId,
+      });
     const q = String(query).trim().toLocaleLowerCase("ru");
     if (!q) throw new Error("Пустой поисковый запрос");
     return catalogSamples
@@ -1344,6 +1373,18 @@ export const api = {
           (x.title + " " + x.originalTitle).toLocaleLowerCase("ru").includes(q),
       )
       .map((x) => deepCopy(x));
+  },
+
+  // Пере-получение обложки записи с внешним ID провайдера (кнопка
+  // «Обновить обложку» в деталях): backend перезапрашивает карточку
+  // источника и качает обложку в локальный кеш.
+  async refetchItemCover(id) {
+    if (this.isTauri()) return await invoke("refetch_item_cover", { id });
+    return updateDemo((s) => {
+      const item = demoItem(s, id);
+      // В demo просто помечаем, что обложка «перепробована».
+      return deepCopy(item);
+    });
   },
 
   async createItemFromCatalog(found, overrides = null) {

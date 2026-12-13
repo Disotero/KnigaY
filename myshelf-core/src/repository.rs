@@ -583,6 +583,9 @@ impl Repository {
 
     // ---- кеш каталога ----
 
+    /// Чтение кеша одного провайдера. Ключ включает провайдера, поэтому
+    /// результаты источников независимы: сбой TMDB не выбрасывает книги
+    /// Open Library из выдачи (PROMPT §5).
     pub fn cache_get(
         &self,
         cache_key: &str,
@@ -612,6 +615,9 @@ impl Repository {
         }
     }
 
+    /// Запись кеша одного провайдера. Пустой результат записывается только
+    /// для провайдера, который УСПЕШНО ответил «ничего не нашлось» —
+    /// ошибки сети не кешируются, и повторный поиск имеет право на ретрай.
     pub fn cache_put(
         &self,
         cache_key: &str,
@@ -629,6 +635,29 @@ impl Repository {
             params![cache_key, query, item_type, provider, payload, now()],
         )?;
         Ok(())
+    }
+
+    /// Число свежих записей кеша по точному префиксу запроса — чтобы
+    /// Tauri-команда могла понять, все ли провайдеры уже покрыты кешем.
+    pub fn cache_count_fresh(
+        &self,
+        query: &str,
+        item_type: Option<&str>,
+        max_age_hours: i64,
+    ) -> Result<i64> {
+        let cutoff = (Utc::now() - chrono::Duration::hours(max_age_hours)).to_rfc3339();
+        let prefix = format!(
+            "q:{}|t:{}|p:",
+            query.trim().to_lowercase(),
+            item_type.unwrap_or("all")
+        );
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM catalog_cache
+             WHERE cache_key LIKE ?1 AND created_at >= ?2",
+            params![format!("{prefix}%"), cutoff],
+            |r| r.get(0),
+        )?;
+        Ok(count)
     }
 
     // ---- статистика ----
@@ -1167,8 +1196,8 @@ pub(crate) fn validate_progress(item_type: &str, progress: &serde_json::Value) -
                 }
             }
         }
-        "movie" | "video" if has_any => {
-            return bad("у фильма и видео нет прогресса — достаточно статуса");
+        "movie" | "video" | "game" if has_any => {
+            return bad("у фильма, видео и игры нет прогресса — достаточно статуса");
         }
         _ => {}
     }

@@ -445,7 +445,7 @@ fn score_one(
     if let Some(tod) = time_of_day {
         let heavy_evening = matches!(
             item.item_type.as_str(),
-            "movie" | "series" | "anime" | "video"
+            "movie" | "series" | "anime" | "video" | "game"
         );
         if (EVENINGS.contains(&tod) && heavy_evening)
             || (MORNINGS.contains(&tod) && item.item_type == "book")
@@ -552,7 +552,7 @@ fn history_score(
 /// получают нейтральный средний балл (не исключаются).
 fn time_fit_score(item: &MediaItem, time_minutes: i64) -> f64 {
     match (item.item_type.as_str(), item.runtime) {
-        ("movie" | "video", Some(runtime)) if runtime > 0 => {
+        ("movie" | "video" | "game", Some(runtime)) if runtime > 0 => {
             if runtime <= time_minutes {
                 WEIGHT_TIME_FIT
             } else {
