@@ -137,6 +137,7 @@ fn all_tauri_command_bodies_run_against_core() {
         seasons: None,
         provider: "tmdb".into(),
         provider_id: "42".into(),
+        popularity_score: None,
         source_url: None,
     };
     let item = catalog::create_item_with_cover_sync(&repo, &config, &found, None).unwrap();
