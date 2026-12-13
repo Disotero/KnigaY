@@ -253,10 +253,7 @@ pub async fn search_catalog_remote(
             Err(error) => provider_failures.push(error.to_string()),
         }
     }
-    if combined.is_empty()
-        && successful_providers == 0
-        && !provider_failures.is_empty()
-    {
+    if combined.is_empty() && successful_providers == 0 && !provider_failures.is_empty() {
         let details = provider_failures
             .into_iter()
             .take(2)
