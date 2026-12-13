@@ -164,36 +164,68 @@ pub async fn search_catalog_remote(
         games,
     ) = tokio::join!(
         async {
-            if wants("movie") { Some(cinemeta_search(query, "movie").await) } else { None }
+            if wants("movie") {
+                Some(cinemeta_search(query, "movie").await)
+            } else {
+                None
+            }
         },
         async {
-            if wants("series") { Some(cinemeta_search(query, "series").await) } else { None }
+            if wants("series") {
+                Some(cinemeta_search(query, "series").await)
+            } else {
+                None
+            }
         },
         async {
             if wants("movie") {
                 if let Some(key) = config.tmdb_key.as_deref() {
                     Some(tmdb_search(query, "movie", key).await)
-                } else { None }
-            } else { None }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
         },
         async {
             if wants("series") {
                 if let Some(key) = config.tmdb_key.as_deref() {
                     Some(tmdb_search(query, "series", key).await)
-                } else { None }
-            } else { None }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
         },
         async {
-            if wants("anime") { Some(jikan_search(query, "anime").await) } else { None }
+            if wants("anime") {
+                Some(jikan_search(query, "anime").await)
+            } else {
+                None
+            }
         },
         async {
-            if wants("manga") { Some(jikan_search(query, "manga").await) } else { None }
+            if wants("manga") {
+                Some(jikan_search(query, "manga").await)
+            } else {
+                None
+            }
         },
         async {
-            if wants("book") { Some(openlibrary_search(query).await) } else { None }
+            if wants("book") {
+                Some(openlibrary_search(query).await)
+            } else {
+                None
+            }
         },
         async {
-            if wants("game") { Some(steam_search(query).await) } else { None }
+            if wants("game") {
+                Some(steam_search(query).await)
+            } else {
+                None
+            }
         },
     );
 
@@ -201,9 +233,18 @@ pub async fn search_catalog_remote(
     let mut provider_failures = Vec::new();
     let mut successful_providers = 0usize;
     for result in [
-        cinemeta_movie, cinemeta_series, tmdb_movie, tmdb_series,
-        jikan_anime, jikan_manga, books, games,
-    ].into_iter().flatten() {
+        cinemeta_movie,
+        cinemeta_series,
+        tmdb_movie,
+        tmdb_series,
+        jikan_anime,
+        jikan_manga,
+        books,
+        games,
+    ]
+    .into_iter()
+    .flatten()
+    {
         match result {
             Ok(mut found) => {
                 successful_providers += 1;
@@ -212,8 +253,15 @@ pub async fn search_catalog_remote(
             Err(error) => provider_failures.push(error.to_string()),
         }
     }
-    if combined.is_empty() && successful_providers == 0 && !provider_failures.is_empty() {
-        let details = provider_failures.into_iter().take(2).collect::<Vec<_>>().join("; ");
+    if combined.is_empty()
+        && successful_providers == 0
+        && !provider_failures.is_empty()
+    {
+        let details = provider_failures
+            .into_iter()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("; ");
         return Err(MyShelfError::Catalog(format!(
             "Каталоги недоступны. Проверь подключение к интернету. {details}"
         )));
