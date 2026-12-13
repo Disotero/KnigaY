@@ -533,18 +533,7 @@ fn finalize_combined(batches: &[catalog::ProviderBatch], query: &str) -> Vec<Cat
         .iter()
         .flat_map(|batch| batch.items.iter().cloned())
         .collect();
-    let normalized = query.to_lowercase();
-    combined.sort_by_key(|item| {
-        let title = item.title.to_lowercase();
-        let original = item.original_title.as_deref().unwrap_or("").to_lowercase();
-        if title == normalized || original == normalized {
-            0
-        } else if title.starts_with(&normalized) || original.starts_with(&normalized) {
-            1
-        } else {
-            2
-        }
-    });
+    catalog::sort_catalog_results(&mut combined, query);
     let mut seen = std::collections::HashSet::new();
     combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
     combined.truncate(30);
