@@ -1212,7 +1212,11 @@ function mergeCatalogResults(existing, incoming) {
     if (!item) continue;
     const provider = String(item.provider || "").toLowerCase();
     const providerId = String(item.providerId ?? item.provider_id ?? "");
-    const fallback = `${String(item.type || item.itemType || "").toLowerCase()}:${String(item.title || "").trim().toLowerCase()}`;
+    const fallback = `${String(item.type || item.itemType || "").toLowerCase()}:${String(
+      item.title || "",
+    )
+      .trim()
+      .toLowerCase()}`;
     const key = provider && providerId ? `${provider}:${providerId}` : fallback;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1231,7 +1235,10 @@ async function handleCatalogProgress(payload) {
   // Каждая партия приходит вместе с событием: показываем её сразу,
   // а итоговый invoke позже только дополнит список без дубликатов.
   if (Array.isArray(payload.items) && payload.items.length) {
-    state.catalogResults = mergeCatalogResults(state.catalogResults, payload.items);
+    state.catalogResults = mergeCatalogResults(
+      state.catalogResults,
+      payload.items,
+    );
     state.catalogSearchError = "";
     updateCatalogResults();
   }

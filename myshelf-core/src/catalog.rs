@@ -525,7 +525,12 @@ fn hex_digest(raw: &str) -> String {
 /// Формат `q:<запрос>|t:<тип>|p:<провайдер>`: провайдер в ключе разделяет
 /// кеш источников, и сбой одного API не портит чужие результаты.
 pub fn cache_key_for(query: &str, item_type: Option<&str>, provider: &str) -> String {
-    cache_key_for_kind(query, item_type, provider, "all")
+    format!(
+        "q:{}|t:{}|p:{}",
+        query.trim().to_lowercase(),
+        item_type.unwrap_or("all"),
+        provider
+    )
 }
 
 /// Ключ с типом результата внутри провайдера. Это важно для Jikan, который

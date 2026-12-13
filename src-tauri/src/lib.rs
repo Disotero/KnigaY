@@ -435,9 +435,10 @@ async fn search_catalog(
     let progress_app = app_handle.clone();
     // В callback попадают только успешно завершившиеся провайдеры, включая
     // успешный пустой ответ. Это позволяет не кешировать сетевые ошибки.
-    let successful_batches = std::sync::Arc::new(Mutex::new(
-        std::collections::HashMap::<String, catalog::ProviderBatch>::new(),
-    ));
+    let successful_batches = std::sync::Arc::new(Mutex::new(std::collections::HashMap::<
+        String,
+        catalog::ProviderBatch,
+    >::new()));
     let callback_batches = successful_batches.clone();
     let result = catalog::search_catalog_remote(&config, &query, requested_type, |batch| {
         let app = progress_app.clone();
@@ -463,41 +464,45 @@ async fn search_catalog(
     })
     .await;
 
+    let completed: Vec<catalog::ProviderBatch> = successful_batches
+        .lock()
+        .map(|batches| batches.values().cloned().collect())
+        .unwrap_or_default();
+    // Кешируем только провайдеров, для которых callback получил успешный
+    // ответ. Успешный пустой список тоже кешируется, а сетевая ошибка —
+    // нет: упавший источник будет запрошен повторно при следующем поиске.
+    for batch in &completed {
+        if let Ok(repository) = repo(&state) {
+            let key = catalog::cache_key_for_kind(
+                &query,
+                requested_type,
+                &batch.provider,
+                &batch.item_type,
+            );
+            let _ =
+                repository.cache_put(&key, &query, requested_type, &batch.provider, &batch.items);
+        }
+    }
+
     let combined = match result {
         Ok(fresh) => {
-            let completed: Vec<catalog::ProviderBatch> = successful_batches
-                .lock()
-                .map(|batches| batches.values().cloned().collect())
-                .unwrap_or_default();
-            // Кешируем только провайдеров, для которых callback получил
-            // успешный ответ. Успешный пустой список кешируется; ошибка — нет.
-            for batch in &completed {
-                if let Ok(repository) = repo(&state) {
-                    let key = catalog::cache_key_for_kind(
-                        &query,
-                        requested_type,
-                        &batch.provider,
-                        &batch.item_type,
-                    );
-                    let _ = repository.cache_put(
-                        &key, &query, requested_type, &batch.provider, &batch.items,
-                    );
-                }
-            }
             // Объединяем кеш + свежие успешные партии и применяем общий порядок.
             let mut all = cached_batches;
             all.extend(completed);
             // Прямые ID-запросы возвращают результат без callback.
             if all.is_empty() && !fresh.is_empty() {
-                all.extend(provider_batches_from(&fresh, &uncached_providers));
+                all.extend(provider_batches_from(&fresh));
             }
             finalize_combined(&all, &query)
         }
         Err(error) => {
             // Сеть упала целиком (нет интернета): кеш всё равно отдаём,
-            // если он есть — частичный результат лучше пустоты.
+            // если он есть — частичный результат лучше пустоты. Успешные
+            // партии (в том числе пустые) уже закешированы выше.
             provider_errors.push(error.to_string());
-            let combined = finalize_combined(&cached_batches, &query);
+            let mut all = cached_batches;
+            all.extend(completed);
+            let combined = finalize_combined(&all, &query);
             if combined.is_empty() {
                 return Err(error);
             }
@@ -547,20 +552,24 @@ fn finalize_combined(batches: &[catalog::ProviderBatch], query: &str) -> Vec<Cat
 }
 
 /// Разбивает итоговый список на партии по провайдерам для кеша.
-fn provider_batches_from(
-    items: &[CatalogItem],
-    uncached: &[(&'static str, &'static str)],
-) -> Vec<catalog::ProviderBatch> {
-    uncached
-        .iter()
-        .map(|(provider, kind)| catalog::ProviderBatch {
-            provider: provider.to_string(),
-            item_type: kind.to_string(),
-            items: items
-                .iter()
-                .filter(|item| item.provider == *provider)
-                .cloned()
-                .collect(),
+/// Группировка идёт по фактическим provider/type элементов, поэтому
+/// прямой ID-запрос (Steam/IMDb) не создаёт пустых партий для остальных
+/// источников и не засоряет их кеш ложными «ничего не найдено».
+fn provider_batches_from(items: &[CatalogItem]) -> Vec<catalog::ProviderBatch> {
+    let mut grouped: std::collections::HashMap<(String, String), Vec<CatalogItem>> =
+        std::collections::HashMap::new();
+    for item in items {
+        grouped
+            .entry((item.provider.clone(), item.item_type.clone()))
+            .or_default()
+            .push(item.clone());
+    }
+    grouped
+        .into_iter()
+        .map(|((provider, item_type), items)| catalog::ProviderBatch {
+            provider,
+            item_type,
+            items,
         })
         .collect()
 }
