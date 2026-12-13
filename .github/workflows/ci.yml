@@ -141,7 +141,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # One-shot main push marker republishes the release from the merged main branch.
+      # One-shot main push marker publishes the v1.2.1 release from the merged main branch.
       - name: Remove stale assets from v1.2.1 release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-v1.2.1]')
         shell: pwsh
