@@ -13,12 +13,13 @@ rusqlite.workspace = true
 chrono.workspace = true
 sha2.workspace = true
 reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [features]
 # network: включает реальные HTTP-адаптеры каталогов (TMDB/Jikan/Open Library).
 # Без него доступен только offline-провайдер, и добавление вручную работает всегда.
 default = ["network"]
-network = ["dep:reqwest"]
+network = ["dep:reqwest", "dep:tokio"]
 
 [dev-dependencies]
 tempfile = "3"

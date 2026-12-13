@@ -152,40 +152,116 @@ pub async fn search_catalog_remote(
             return Ok(vec![item]);
         }
     }
-    let mut combined = Vec::new();
     let wants = |kind: &str| requested.is_none() || requested == Some(kind);
-    if wants("movie") || wants("series") {
-        for kind in ["movie", "series"] {
-            if wants(kind) {
-                if let Ok(mut found) = cinemeta_search(query, kind).await {
-                    combined.append(&mut found);
-                }
+    let (
+        cinemeta_movie,
+        cinemeta_series,
+        tmdb_movie,
+        tmdb_series,
+        jikan_anime,
+        jikan_manga,
+        books,
+        games,
+    ) = tokio::join!(
+        async {
+            if wants("movie") {
+                Some(cinemeta_search(query, "movie").await)
+            } else {
+                None
+            }
+        },
+        async {
+            if wants("series") {
+                Some(cinemeta_search(query, "series").await)
+            } else {
+                None
+            }
+        },
+        async {
+            if wants("movie") {
                 if let Some(key) = config.tmdb_key.as_deref() {
-                    if let Ok(mut found) = tmdb_search(query, kind, key).await {
-                        combined.append(&mut found);
-                    }
+                    Some(tmdb_search(query, "movie", key).await)
+                } else {
+                    None
                 }
+            } else {
+                None
             }
-        }
-    }
-    if wants("anime") || wants("manga") {
-        for kind in ["anime", "manga"] {
-            if wants(kind) {
-                if let Ok(mut found) = jikan_search(query, kind).await {
-                    combined.append(&mut found);
+        },
+        async {
+            if wants("series") {
+                if let Some(key) = config.tmdb_key.as_deref() {
+                    Some(tmdb_search(query, "series", key).await)
+                } else {
+                    None
                 }
+            } else {
+                None
             }
+        },
+        async {
+            if wants("anime") {
+                Some(jikan_search(query, "anime").await)
+            } else {
+                None
+            }
+        },
+        async {
+            if wants("manga") {
+                Some(jikan_search(query, "manga").await)
+            } else {
+                None
+            }
+        },
+        async {
+            if wants("book") {
+                Some(openlibrary_search(query).await)
+            } else {
+                None
+            }
+        },
+        async {
+            if wants("game") {
+                Some(steam_search(query).await)
+            } else {
+                None
+            }
+        },
+    );
+
+    let mut combined = Vec::new();
+    let mut provider_failures = Vec::new();
+    let mut successful_providers = 0usize;
+    for result in [
+        cinemeta_movie,
+        cinemeta_series,
+        tmdb_movie,
+        tmdb_series,
+        jikan_anime,
+        jikan_manga,
+        books,
+        games,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match result {
+            Ok(mut found) => {
+                successful_providers += 1;
+                combined.append(&mut found);
+            }
+            Err(error) => provider_failures.push(error.to_string()),
         }
     }
-    if wants("book") {
-        if let Ok(mut found) = openlibrary_search(query).await {
-            combined.append(&mut found);
-        }
-    }
-    if wants("game") {
-        if let Ok(mut found) = steam_search(query).await {
-            combined.append(&mut found);
-        }
+    if combined.is_empty() && successful_providers == 0 && !provider_failures.is_empty() {
+        let details = provider_failures
+            .into_iter()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(MyShelfError::Catalog(format!(
+            "Каталоги недоступны. Проверь подключение к интернету. {details}"
+        )));
     }
     let normalized = query.to_lowercase();
     combined.sort_by_key(|item| {
