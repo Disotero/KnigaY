@@ -102,6 +102,16 @@ jobs:
       - name: Run cargo tests
         run: cargo test --workspace
 
+      # target/release/bundle is inside the Rust cache. Remove old installers first,
+      # otherwise artifacts from a previous product name/version can be uploaded again.
+      - name: Remove stale installers from cached target
+        shell: pwsh
+        run: |
+          $bundlePath = "target/release/bundle"
+          if (Test-Path -LiteralPath $bundlePath) {
+            Remove-Item -LiteralPath $bundlePath -Recurse -Force
+          }
+
       - name: Build Tauri app
         run: npx --yes "@tauri-apps/cli@^2" build
 
