@@ -912,6 +912,7 @@ async fn cinemeta_item_by_imdb(urls: &CatalogUrls, id: &str) -> Result<CatalogIt
                 seasons: None,
                 provider: "cinemeta".into(),
                 provider_id: id.into(),
+                popularity_score: None,
                 source_url: Some(format!("https://www.imdb.com/title/{id}/")),
             });
         }
@@ -991,6 +992,7 @@ async fn steam_item_by_id(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
         seasons: None,
         provider: "steam".into(),
         provider_id: id.into(),
+        popularity_score: None,
         source_url: Some(format!("{}/app/{}/", urls.steam_store_base, id)),
     })
 }
@@ -1133,6 +1135,7 @@ async fn openlibrary_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result
         seasons: None,
         provider: "openlibrary".into(),
         provider_id: external_id.to_string(),
+        popularity_score: None,
         source_url: Some(format!("{}{}", urls.openlib_base, key)),
     })
 }
@@ -1440,6 +1443,7 @@ fn tmdb_item_from_entry(
         seasons: entry.get("number_of_seasons").and_then(|v| v.as_i64()),
         provider: "tmdb".into(),
         provider_id: id.clone(),
+        popularity_score: entry.get("popularity").and_then(|v| v.as_f64()).map(|v| (v / (v + 20.0) * 100.0).clamp(0.0, 100.0)),
         source_url: Some(format!(
             "https://www.themoviedb.org/{}/{}",
             if item_type == "series" { "tv" } else { "movie" },
@@ -1822,6 +1826,7 @@ mod tests {
             seasons: None,
             provider: "tmdb".into(),
             provider_id: "438631".into(),
+            popularity_score: None,
             source_url: Some("https://www.themoviedb.org/movie/438631".into()),
         };
         let mut payload = catalog_item_to_payload(&found);
@@ -1866,6 +1871,7 @@ mod tests {
             seasons: None,
             provider: "tmdb".into(),
             provider_id: "505954".into(),
+            popularity_score: None,
             source_url: None,
         };
         let dir = tempfile::tempdir().unwrap();
