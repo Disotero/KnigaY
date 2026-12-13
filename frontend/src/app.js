@@ -71,6 +71,7 @@ const ICON_PATHS = {
   search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/>',
   book: '<path d="M12 7c-2-2-5-3-9-2v14c4-1 7 0 9 2m0-14c2-2 5-3 9-2v14c-4-1-7 0-9 2m0-14v14"/>',
   play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 function uiIcon(name, size = 20) {
   const path = ICON_PATHS[name];
@@ -110,7 +111,17 @@ function metadata(item) {
 // Обложка может быть локальным путём из SQLite: в Tauri он превращается
 // в asset URL через convertFileSrc(), в preview остаётся relative path.
 function cover(item) {
-  return esc(api.coverUrl(item.cover));
+  return esc(api.coverUrl(item?.cover));
+}
+function hasCover(item) {
+  const path = String(item?.cover || "").trim();
+  return Boolean(path) && !/poster-generic\.svg|no-cover\.svg/i.test(path);
+}
+function coverPreview(item, className = "") {
+  if (!hasCover(item)) {
+    return `<div class="no-cover-preview ${esc(className)}" role="img" aria-label="Нет обложки">Нет обложки</div>`;
+  }
+  return `<img class="${esc(className)}" loading="lazy" src="${cover(item)}" alt="${esc(item?.title || "")}">`;
 }
 // Битое изображение (файл удалён/офлайн) заменяется локальной заглушкой.
 window.addEventListener(
@@ -247,15 +258,15 @@ function animatePageIn() {
   view.classList.add("page-in");
 }
 function sectionHead(title, link = "", sub = "") {
-  return `<div class="section-head"><div><h2>${esc(title)}</h2>${sub ? `<div class="section-sub">${esc(sub)}</div>` : ""}</div>${link ? `<button class="text-link" data-action="${link}">Все →</button>` : ""}</div>`;
+  return `<div class="section-head"><div><h2>${esc(title)}</h2>${sub ? `<div class="section-sub">${esc(sub)}</div>` : ""}</div>${link ? `<button class="text-link" data-action="${link}">Все</button>` : ""}</div>`;
 }
 function posterCard(item, showRating = true) {
-  return `<article class="poster-card" data-action="detail" data-id="${esc(item.id)}"><div class="poster"><img loading="lazy" src="${cover(item)}" alt="${esc(item.title)}"><span class="poster-badge">${esc(typeLabel(item.type))}</span></div><div class="poster-title">${esc(item.title)}</div><div class="poster-meta">${esc([item.year, (item.genres || [])[0]].filter(Boolean).join(" · "))}</div>${showRating && item.rating ? `<div class="poster-rating">★ ${Number(item.rating).toFixed(1)}</div>` : ""}</article>`;
+  return `<article class="poster-card" data-action="detail" data-id="${esc(item.id)}"><div class="poster">${coverPreview(item, "poster-cover")}<span class="poster-badge">${esc(typeLabel(item.type))}</span></div><div class="poster-title">${esc(item.title)}</div><div class="poster-meta">${esc([item.year, (item.genres || [])[0]].filter(Boolean).join(" · "))}</div>${showRating && item.rating ? `<div class="poster-rating">${Number(item.rating).toFixed(1)}<span>/10</span></div>` : ""}</article>`;
 }
 function horizontalCards(items, emptyText = "Пока здесь пусто") {
   return items.length
     ? `<div class="horizontal-row">${items.map((x) => posterCard(x)).join("")}</div>`
-    : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>${esc(emptyText)}</strong><p>Добавь произведение — оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="add">＋ Добавить</button></div>`;
+    : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>${esc(emptyText)}</strong><p>Добавь произведение — оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="add">${uiIcon("plus", 14)} Добавить</button></div>`;
 }
 function timeLabel() {
   return state.timeMinutes === 30
@@ -332,7 +343,7 @@ async function renderEvents() {
   }
   <section class="section">${sectionHead("Мои события", "", "Личные календари — день рождения, марафон, годовщина")}
    ${userEvents.length ? userEvents.map((ev) => `<div class="progress-row" style="align-items:flex-start"><div class="progress-info" data-action="open-event" data-id="${esc(ev.id)}" style="cursor:pointer"><b>${esc(ev.name)}</b><small>${esc(ev.startDate)} — ${esc(ev.endDate)} · ${ev.days} дн. · ${ev.annual ? "ежегодно" : "разовое"}</small><small>${esc(eventCriteria(ev) || "без критериев отбора")}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="edit-event" data-id="${esc(ev.id)}">Изменить</button><button class="btn btn-small btn-danger" data-action="delete-event" data-id="${esc(ev.id)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Пока нет личных событий.</div>'}
-   <div class="field" style="margin-top:10px"><button class="btn btn-primary btn-small" data-action="new-event">＋ Создать событие</button></div>
+   <div class="field" style="margin-top:10px"><button class="btn btn-primary btn-small" data-action="new-event">${uiIcon("plus", 14)} Создать событие</button></div>
   </section>`;
 }
 
@@ -354,7 +365,7 @@ function openEventModal(event = null) {
     ["video", "Видео"],
   ];
   const selectedTypes = e.itemTypes || [];
-  openModal(`<div class="modal-head"><h2>${event ? "Изменить событие" : "Новое событие"}</h2><button class="close-btn" data-action="close-modal">×</button></div>
+  openModal(`<div class="modal-head"><h2>${event ? "Изменить событие" : "Новое событие"}</h2><button class="close-btn" data-action="close-modal"></button></div>
   <form id="event-form"><div class="form-grid">
    <div class="field full"><label>Название *</label><input name="name" required maxlength="80" value="${esc(e.name || "")}" placeholder="День рождения, марафон, тематическая неделя"></div>
    <div class="field full"><label>Описание</label><input name="description" value="${esc(e.description || "")}" placeholder="Необязательно"></div>
@@ -411,8 +422,8 @@ async function renderHome() {
     .slice(0, 8);
   const otherRecs = state.recommendations.filter((x) => x.id !== featured?.id);
   view.innerHTML = `
-  <div class="topline" data-tauri-drag-region><div class="top-tabs"><button class="top-tab active" data-action="home-tab">Для тебя</button><button class="top-tab" data-action="go-library">Моё</button></div><div class="top-actions"><button class="icon-btn" title="Поиск" data-action="search">${uiIcon("search", 18)}</button><button class="icon-btn" title="Добавить" data-action="add">＋</button></div></div>
-  ${featured ? `<section class="hero"><div class="hero-art" style="background-image:linear-gradient(0deg,#060708 0%,transparent 80%),url('${cover(featured)}')"></div><div class="hero-content"><div class="eyebrow">ТВОЙ СЛЕДУЮЩИЙ ВЫБОР</div><h1>${esc(featured.title)}</h1><div class="hero-meta">${esc(metadata(featured))}</div><div class="hero-copy">${esc(featured.reason || featured.description || "Произведение из твоей библиотеки, которое стоит открыть сегодня.")}</div><div class="hero-actions"><button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button><button class="btn btn-ghost" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button></div></div></section>` : `<section class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>Твоя полка пока ждёт первых историй</strong><p>Добавь фильмы, книги, сериалы или мангу — соберём первую подборку.</p><button class="btn btn-primary" data-action="add">＋ Добавить</button></section>`}
+  <div class="topline" data-tauri-drag-region><div class="top-tabs"><button class="top-tab active" data-action="home-tab">Для тебя</button><button class="top-tab" data-action="go-library">Моё</button></div><div class="top-actions"><button class="icon-btn" title="Поиск" data-action="search">${uiIcon("search", 18)}</button><button class="icon-btn" title="Добавить" data-action="add">${uiIcon("plus", 18)}</button></div></div>
+  ${featured ? `<section class="hero"><div class="hero-art" style="background-image:linear-gradient(0deg,#060708 0%,transparent 80%),url('${cover(featured)}')"></div><div class="hero-content"><div class="eyebrow">ТВОЙ СЛЕДУЮЩИЙ ВЫБОР</div><h1>${esc(featured.title)}</h1><div class="hero-meta">${esc(metadata(featured))}</div><div class="hero-copy">${esc(featured.reason || featured.description || "Произведение из твоей библиотеки, которое стоит открыть сегодня.")}</div><div class="hero-actions"><button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button><button class="btn btn-ghost" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button></div></div></section>` : `<section class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>Твоя полка пока ждёт первых историй</strong><p>Добавь фильмы, книги, сериалы или мангу — соберём первую подборку.</p><button class="btn btn-primary" data-action="add">${uiIcon("plus", 14)} Добавить</button></section>`}
   <section class="time-panel"><div class="time-head"><strong>Сколько у тебя времени?</strong><span>Сейчас: ${esc(timeOfDay())}</span></div><div class="chip-row">${[
     [30, "До 30 мин."],
     [60, "Около часа"],
@@ -512,7 +523,7 @@ function renderLibrary() {
     items.sort((a, b) => (b.rating || 0) - (a.rating || 0));
   else
     items.sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0));
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Моя полка</h1><div class="page-caption">${state.items.length} произведений в библиотеке</div></div><div style="display:flex;gap:6px"><button class="btn btn-small" data-action="manage-collections">Коллекции</button><button class="btn btn-primary btn-small" data-action="add">＋ Добавить</button></div></div>
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Моя полка</h1><div class="page-caption">${state.items.length} произведений в библиотеке</div></div><div style="display:flex;gap:6px"><button class="btn btn-small" data-action="manage-collections">Коллекции</button><button class="btn btn-primary btn-small" data-action="add">${uiIcon("plus", 14)} Добавить</button></div></div>
   <div class="search-wrap">${uiIcon("search", 16)}<input id="library-search" class="search-input" type="search" placeholder="Найти фильм, книгу, мангу…" value="${esc(state.query)}"></div>
   <div class="filter-line">${types.map(([v, l]) => `<button class="select-filter ${state.libraryType === v ? "active" : ""}" data-action="type-filter" data-value="${v}">${l}</button>`).join("")}</div>
   <div class="filter-line" style="margin-top:7px">${[
@@ -531,7 +542,7 @@ function renderLibrary() {
     .join("")}</div>
   <div class="section-head" style="margin-top:16px"><div><h2>${items.length ? "Произведения" : "Ничего не найдено"}</h2><div class="section-sub">${state.libraryType === "all" ? "Все категории" : typeLabel(state.libraryType)}</div></div><select class="select-filter" id="sort-select"><option value="added" ${state.sort === "added" ? "selected" : ""}>Сначала новые</option><option value="title" ${state.sort === "title" ? "selected" : ""}>По названию</option><option value="rating" ${state.sort === "rating" ? "selected" : ""}>По оценке</option></select></div>
   ${state.collections.length ? `<section class="collections-strip">${sectionHead("Коллекции", "manage-collections", "Твои подборки")}<div class="horizontal-row">${state.collections.map((c) => `<button class="collection-chip" data-action="open-collection" data-id="${esc(c.id)}"><b>${esc(c.name)}</b><small>${c.itemCount} произведений</small></button>`).join("")}</div></section>` : ""}
-  ${items.length ? `<div class="library-grid">${items.map((x) => posterCard(x)).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("search", 28)}</div><strong>${state.query ? "Совпадений не найдено" : "Здесь пока пусто"}</strong><p>${state.query ? "Измени запрос или фильтр." : "Добавь первое произведение в эту категорию."}</p><button class="btn btn-primary btn-small" data-action="add">＋ Добавить</button></div>`}`;
+  ${items.length ? `<div class="library-grid">${items.map((x) => posterCard(x)).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("search", 28)}</div><strong>${state.query ? "Совпадений не найдено" : "Здесь пока пусто"}</strong><p>${state.query ? "Измени запрос или фильтр." : "Добавь первое произведение в эту категорию."}</p><button class="btn btn-primary btn-small" data-action="add">${uiIcon("plus", 14)} Добавить</button></div>`}`;
 }
 
 // Экран просмотра коллекции.
@@ -546,23 +557,23 @@ async function renderCollection(id) {
     return;
   }
   const { collection, items } = data;
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">${esc(collection.name)}</h1><div class="page-caption">${collection.description ? esc(collection.description) : `${collection.itemCount} произведений`}</div></div><button class="btn btn-small" data-action="library">← Полка</button></div>
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">${esc(collection.name)}</h1><div class="page-caption">${collection.description ? esc(collection.description) : `${collection.itemCount} произведений`}</div></div><button class="btn btn-small" data-action="library">К полке</button></div>
   ${items.length ? `<div class="library-grid">${items.map((x) => posterCard(x)).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>В коллекции пока пусто</strong><p>Открой любое произведение и нажми «В коллекцию».</p><button class="btn btn-primary btn-small" data-action="go-library">На полку</button></div>`}`;
 }
 
 // Менеджер коллекций: создать/переименовать/удалить.
 function renderCollectionsModal() {
-  openModal(`<div class="modal-head"><h2>Коллекции</h2><button class="close-btn" data-action="close-modal">×</button></div>
-  <div id="collections-admin">${state.collections.map((c) => `<div class="collection-admin-row"><div class="collection-admin-info"><b>${esc(c.name)}</b><small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="collection-add-items" data-id="${esc(c.id)}">＋ В коллекцию</button><button class="btn btn-small" data-action="edit-collection" data-id="${esc(c.id)}">Изменить</button><button class="btn btn-small btn-danger" data-action="delete-collection" data-id="${esc(c.id)}">Удалить</button></div></div>`).join("") || '<div class="modal-note">Пока нет коллекций — создай первую: «Зимний марафон», «Ретро», «Книги на отпуск».</div>'}</div>
-  <div class="form-actions"><button class="btn btn-primary btn-small" data-action="new-collection">＋ Новая коллекция</button></div>`);
+  openModal(`<div class="modal-head"><h2>Коллекции</h2><button class="close-btn" data-action="close-modal"></button></div>
+  <div id="collections-admin">${state.collections.map((c) => `<div class="collection-admin-row"><div class="collection-admin-info"><b>${esc(c.name)}</b><small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="collection-add-items" data-id="${esc(c.id)}">${uiIcon("plus", 14)} В коллекцию</button><button class="btn btn-small" data-action="edit-collection" data-id="${esc(c.id)}">Изменить</button><button class="btn btn-small btn-danger" data-action="delete-collection" data-id="${esc(c.id)}">Удалить</button></div></div>`).join("") || '<div class="modal-note">Пока нет коллекций — создай первую: «Зимний марафон», «Ретро», «Книги на отпуск».</div>'}</div>
+  <div class="form-actions"><button class="btn btn-primary btn-small" data-action="new-collection">${uiIcon("plus", 14)} Новая коллекция</button></div>`);
 }
 
 // Выбор коллекции для произведения: добавить или создать новую.
 function openAddToCollection(itemId) {
   state.addToCollectionItem = itemId;
-  openModal(`<div class="modal-head"><h2>В коллекцию</h2><button class="close-btn" data-action="close-modal">×</button></div>
+  openModal(`<div class="modal-head"><h2>В коллекцию</h2><button class="close-btn" data-action="close-modal"></button></div>
   <div id="pick-collection">${state.collections.map((c) => `<button class="collection-pick" data-action="pick-collection" data-id="${esc(c.id)}"><b>${esc(c.name)}</b><small>${c.itemCount} произведений</small><span class="chevron">›</span></button>`).join("") || '<div class="modal-note">Коллекций ещё нет.</div>'}</div>
-  <div class="form-actions"><button class="btn btn-primary btn-small" data-action="new-collection-for-item">＋ Новая коллекция</button></div>`);
+  <div class="form-actions"><button class="btn btn-primary btn-small" data-action="new-collection-for-item">${uiIcon("plus", 14)} Новая коллекция</button></div>`);
 }
 
 // 11) редактор коллекции учитывает draft для submit
@@ -573,7 +584,7 @@ function collectionModalForm(existing = null, forItemId = null) {
   state.collectionDraft = existing ? { ...existing } : null;
   state.addToCollectionItem = forItemId || null;
   const c = existing || {};
-  openModal(`<div class="modal-head"><h2>${existing ? "Изменить коллекцию" : "Новая коллекция"}</h2><button class="close-btn" data-action="close-modal">×</button></div>
+  openModal(`<div class="modal-head"><h2>${existing ? "Изменить коллекцию" : "Новая коллекция"}</h2><button class="close-btn" data-action="close-modal"></button></div>
   <form id="collection-form"><div class="form-grid">
    <div class="field full"><label>Название *</label><input name="name" required maxlength="80" value="${esc(c.name || "")}" placeholder="Зимний марафон, Ретро…"></div>
    <div class="field full"><label>Описание</label><input name="description" value="${esc(c.description || "")}" placeholder="Необязательно"></div>
@@ -605,7 +616,7 @@ function renderProfile() {
   <div class="stats-grid"><div class="stat-box"><strong>${s.total ?? state.items.length}</strong><span>Всего в библиотеке</span></div><div class="stat-box"><strong>${s.completed ?? 0}</strong><span>Завершено</span></div><div class="stat-box"><strong>${s.inProgress ?? 0}</strong><span>В процессе</span></div><div class="stat-box"><strong>${s.completionPercent ?? 0}%</strong><span>Завершено от всего</span></div></div>
   ${
     s.averageRating
-      ? `<div class="stats-grid stats-second"><div class="stat-box"><strong>★ ${(Number(s.averageRating) || 0).toFixed(1)}</strong><span>Средняя оценка · ${s.rated ?? 0} оценённых</span></div><div class="stat-box"><strong>${
+      ? `<div class="stats-grid stats-second"><div class="stat-box"><strong>${(Number(s.averageRating) || 0).toFixed(1)}<small>/10</small></strong><span>Средняя оценка · ${s.rated ?? 0} оценённых</span></div><div class="stat-box"><strong>${
           Object.entries(s.byType || {})
             .sort((a, b) => b[1] - a[1])
             .slice(0, 3)
@@ -655,9 +666,9 @@ function catalogResultsMarkup() {
     return results
       .map(
         (x, i) =>
-          '<article class="catalog-result-card"><img src="' +
-          cover(x) +
-          '" alt=""><div class="catalog-result-info"><b>' +
+          '<article class="catalog-result-card">' +
+          coverPreview(x, "catalog-cover") +
+          '<div class="catalog-result-info"><b>' +
           esc(x.title) +
           "</b><small>" +
           esc(
@@ -754,7 +765,7 @@ function renderAddModal() {
   openModal(
     '<div class="modal-head"><h2>' +
       (d.id ? "Изменить произведение" : "Добавить в KnigaY") +
-      '</h2><button class="close-btn" data-action="close-modal">×</button></div>' +
+      '</h2><button class="close-btn" data-action="close-modal"></button></div>' +
       (state.modalTab === "manual" ? manual : catalog),
   );
 }
@@ -770,8 +781,8 @@ function openDetail(item) {
     progressFields = `<div class="field" style="margin-top:10px"><label>Последняя прочитанная глава</label><input id="progress-chapter" type="number" min="0" value="${esc(progress.chapter || 0)}"></div>`;
   else if (item.type === "book")
     progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Страница</label><input id="progress-page" type="number" min="0" value="${esc(progress.page || 0)}"></div><div class="field"><label>Процент</label><input id="progress-percent" type="number" min="0" max="100" value="${esc(progress.percent || 0)}"></div></div>`;
-  openModal(`<div class="modal-head"><h2>О произведении</h2><button class="close-btn" data-action="close-modal">×</button></div>
-  <div class="detail-layout"><div class="detail-cover"><img src="${cover(item)}" alt="${esc(item.title)}"></div><div><h3 class="detail-title">${esc(item.title)}</h3><div class="detail-meta">${esc(metadata(item))}</div><div class="detail-desc">${esc(item.description || "Описание не добавлено.")}</div><div class="tag-list">${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}${(item.tags || []).map((t) => `<span class="tag" style="opacity:.8">#${esc(t)}</span>`).join("")}</div><div class="modal-note">Статус: ${esc(statusLabel(item.status))}${item.rating ? ` · Твоя оценка: ${item.rating}/10` : ""}</div></div></div>
+  openModal(`<div class="modal-head"><h2>О произведении</h2><button class="close-btn" data-action="close-modal"></button></div>
+  <div class="detail-layout"><div class="detail-cover">${coverPreview(item, "detail-cover-image")}</div><div><h3 class="detail-title">${esc(item.title)}</h3><div class="detail-meta">${esc(metadata(item))}</div><div class="detail-desc">${esc(item.description || "Описание не добавлено.")}</div><div class="tag-list">${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}${(item.tags || []).map((t) => `<span class="tag" style="opacity:.8">#${esc(t)}</span>`).join("")}</div><div class="modal-note">Статус: ${esc(statusLabel(item.status))}${item.rating ? ` · Твоя оценка: ${item.rating}/10` : ""}</div></div></div>
   <div class="detail-actions"><button class="btn btn-primary" data-action="start-item" data-id="${esc(item.id)}">${item.status === "in_progress" ? "Продолжить" : "Начать"}</button><button class="btn" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button><button class="btn" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button><button class="btn" data-action="skip-item" data-id="${esc(item.id)}">Не сейчас</button></div>
   ${progressFields}<div class="settings-group"><h3>ТВОЯ ОЦЕНКА</h3><div class="rating-picker">${Array.from({ length: 10 }, (_, i) => `<button data-action="rating" data-value="${i + 1}" class="${state.rating === i + 1 ? "selected" : ""}">${i + 1}</button>`).join("")}</div><div class="field" style="margin-top:8px"><label>Личная заметка (необязательно)</label><textarea id="rating-note" placeholder="Что понравилось или запомнилось">${esc(item.ratingNote || "")}</textarea></div><button class="btn btn-primary btn-small" data-action="save-rating" data-id="${esc(item.id)}">Сохранить оценку</button></div>
   <div class="form-actions"><button class="btn" data-action="add-to-collection" data-id="${esc(item.id)}">В коллекцию</button><button class="btn" data-action="edit-item" data-id="${esc(item.id)}">Изменить</button><button class="btn btn-danger" data-action="delete-item" data-id="${esc(item.id)}">Удалить</button></div>`);
@@ -790,7 +801,7 @@ function openAdvent(calendar = state.seasonal) {
     )
     .join("");
   openModal(
-    `<div class="modal-head"><h2>${esc(cal.eventName || "Событийный календарь")}</h2><button class="close-btn" data-action="close-modal">×</button></div><div class="advent-modal-hero"><strong>${cal.days?.length || 0} дней события${cal.endDate ? ` · до ${esc(cal.endDate)}` : ""}</strong></div><p class="modal-note">${esc(cal.description || "Каждый день открывай одно произведение из своей библиотеки по теме события. Прошедшие дни остаются доступны.")}</p><div class="advent-calendar">${days}</div><div id="advent-picked"></div>`,
+    `<div class="modal-head"><h2>${esc(cal.eventName || "Событийный календарь")}</h2><button class="close-btn" data-action="close-modal"></button></div><div class="advent-modal-hero"><strong>${cal.days?.length || 0} дней события${cal.endDate ? ` · до ${esc(cal.endDate)}` : ""}</strong></div><p class="modal-note">${esc(cal.description || "Каждый день открывай одно произведение из своей библиотеки по теме события. Прошедшие дни остаются доступны.")}</p><div class="advent-calendar">${days}</div><div id="advent-picked"></div>`,
   );
 }
 

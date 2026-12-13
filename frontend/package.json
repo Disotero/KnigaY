@@ -1,7 +1,7 @@
 {
-  "name": "myshelf-frontend",
-  "version": "1.1.0",
-  "description": "Книгау frontend - Tauri 2 + Rust + SQLite application",
+  "name": "knigay-frontend",
+  "version": "1.1.2",
+  "description": "KnigaY desktop app frontend",
   "type": "module",
   "scripts": {
     "dev": "vite",

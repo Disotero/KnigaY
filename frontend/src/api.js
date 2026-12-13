@@ -1,5 +1,5 @@
 /*
- * MyShelf frontend data adapter.
+ * KnigaY frontend data adapter.
  *
  * Tauri-режим: все вызовы идут в Rust-команды (window.__TAURI__.core.invoke).
  * Ошибки backend не прячутся и не подменяются демо-данными.
@@ -1795,7 +1795,7 @@ export const api = {
     if (this.isTauri()) return await invoke("import_backup_json", { jsonText });
     const data = JSON.parse(jsonText);
     if (!Array.isArray(data.items))
-      throw new Error("Файл не похож на резервную копию MyShelf");
+      throw new Error("Файл не похож на резервную копию KnigaY");
     saveDemoState({
       ...data,
       userEvents: data.userEvents || [],

@@ -1,6 +1,6 @@
-# MyShelf — frontend
+# KnigaY — frontend
 
-Утверждённый интерфейс MyShelf без сборщика: HTML + CSS + ES-модули.
+Утверждённый интерфейс KnigaY без сборщика: HTML + CSS + ES-модули.
 В Tauri он работает с Rust-командами через `window.__TAURI__.core.invoke`;
 в обычном браузере — в отдельном demo-режиме на `localStorage`.
 
