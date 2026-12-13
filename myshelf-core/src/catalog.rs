@@ -1,8 +1,12 @@
 //! Адаптеры внешних каталогов: TMDB (фильмы/сериалы, нужен API key),
-//! Jikan = MyAnimeList (аниме/манга, без ключа), Open Library (книги, без ключа).
-//! Все результаты нормализуются в `CatalogItem`. Ответы кешируются в SQLite,
-//! обложки — в локальной папке. Ошибка сети/ключа не ломает ручное добавление:
-//! она возвращается frontend понятным текстом.
+//! Jikan = MyAnimeList (аниме/манга, без ключа), Open Library (книги, без ключа),
+//! Cinemeta (фильмы/сериалы без ключа — фолбэк TMDB), Steam (игры, без ключа).
+//! Все результаты нормализуются в `CatalogItem`. Ответы кешируются в SQLite
+//! по каждому провайдеру отдельно, обложки — в локальной папке. Ошибка сети
+//! или ключа не ломает остальные источники: каждый провайдер возвращает свой
+//! результат независимо, а сбой провайдера не кешируется как «успешный пустой
+//! ответ». Ошибка сети/ключа не ломает и ручное добавление: она возвращается
+//! frontend понятным текстом.
 
 use crate::dto::CatalogItem;
 use crate::error::{MyShelfError, Result};
@@ -12,29 +16,56 @@ use std::path::{Path, PathBuf};
 
 pub const TMDB_KEY_ENV: &str = "MYSELF_TMDB_API_KEY";
 pub const TMDB_KEY_FILE: &str = "tmdb.key";
-const TMDB_BASE: &str = "https://api.themoviedb.org/3";
-const TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w500";
-const JIKAN_BASE: &str = "https://api.jikan.moe/v4";
-const OPENLIB_BASE: &str = "https://openlibrary.org";
-const OPENLIB_COVER_BASE: &str = "https://covers.openlibrary.org";
-const CINEMETA_BASE: &str = "https://v3-cinemeta.strem.io";
-const STEAM_STORE_BASE: &str = "https://store.steampowered.com";
-const REQUEST_TIMEOUT_SECONDS: u64 = 12;
+pub const REQUEST_TIMEOUT_SECONDS: u64 = 12;
 const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 const ALLOWED_COVER_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+/// Ограничение параллельных запросов деталей Steam: магазин не любит
+/// серийные залпы, а поиск не должен упираться в медленный источник.
+const STEAM_DETAIL_CONCURRENCY: usize = 3;
+/// Максимум результатов каталога, уходящих в UI после дедупликации.
+const MAX_COMBINED_RESULTS: usize = 30;
 
-/// Полуавтоматический детектор типа для запросов без фильтра.
-#[cfg(test)]
-fn provider_for_type(item_type: &str) -> Option<&'static str> {
-    match item_type {
-        "movie" | "series" => Some("tmdb"),
-        "anime" | "manga" => Some("jikan"),
-        "book" => Some("openlibrary"),
-        "game" => Some("steam"),
-        // Универсального поиска видео не существует — только ручной ввод.
-        "video" => None,
-        _ => None,
+/// Базы URL провайдеров. Поля заменяемы в тестах (mock HTTP-сервер):
+/// интеграционные тесты поднимают локальный сервер и указывают его адрес.
+#[derive(Clone, Debug)]
+pub struct CatalogUrls {
+    pub tmdb_base: String,
+    pub tmdb_image_base: String,
+    pub jikan_base: String,
+    pub openlib_base: String,
+    pub openlib_cover_base: String,
+    pub cinemeta_base: String,
+    pub steam_store_base: String,
+}
+
+impl Default for CatalogUrls {
+    fn default() -> Self {
+        CatalogUrls {
+            tmdb_base: "https://api.themoviedb.org/3".into(),
+            tmdb_image_base: "https://image.tmdb.org/t/p/w500".into(),
+            jikan_base: "https://api.jikan.moe/v4".into(),
+            openlib_base: "https://openlibrary.org".into(),
+            openlib_cover_base: "https://covers.openlibrary.org".into(),
+            cinemeta_base: "https://v3-cinemeta.strem.io".into(),
+            steam_store_base: "https://store.steampowered.com".into(),
+        }
     }
+}
+
+/// Идентификаторы источников каталога. Порядок массива — приоритет
+/// релевантности в смешанном списке (равные названия сортируются стабильно).
+pub const PROVIDERS: [&str; 5] = ["tmdb", "cinemeta", "jikan", "openlibrary", "steam"];
+
+/// Один шаг потокового поиска: источник завершился (успехом или ошибкой).
+/// Frontend получает такие события по мере готовности и дорисовывает список.
+#[derive(Debug, Clone)]
+pub struct ProviderBatch {
+    /// Имя провайдера: "cinemeta", "tmdb", "jikan", "openlibrary", "steam".
+    pub provider: String,
+    /// Тип произведения, по которому искали ("movie", "series", "anime"…).
+    pub item_type: String,
+    /// Результаты источника (пустой — если ничего не нашёл, но отработал).
+    pub items: Vec<CatalogItem>,
 }
 
 /// genre_ids TMDB (ru-RU) → названия жанров. Поиск с language=ru-RU
@@ -110,7 +141,23 @@ fn tmdb_genres(entry: &serde_json::Value, item_type: &str) -> Vec<String> {
 #[derive(Clone)]
 pub struct CatalogConfig {
     pub tmdb_key: Option<String>,
+    /// Адреса API провайдеров; в тестах указывают на mock HTTP-сервер.
+    pub urls: CatalogUrls,
     pub cover_cache_dir: Option<PathBuf>,
+}
+
+/// Полуавтоматический детектор типа для запросов без фильтра.
+#[cfg(test)]
+fn provider_for_type(item_type: &str) -> Option<&'static str> {
+    match item_type {
+        "movie" | "series" => Some("tmdb"),
+        "anime" | "manga" => Some("jikan"),
+        "book" => Some("openlibrary"),
+        "game" => Some("steam"),
+        // Универсального поиска видео не существует — только ручной ввод.
+        "video" => None,
+        _ => None,
+    }
 }
 
 impl CatalogConfig {
@@ -127,130 +174,163 @@ impl CatalogConfig {
             });
         CatalogConfig {
             tmdb_key,
+            urls: CatalogUrls::default(),
             cover_cache_dir: Some(app_dir.join("cover_cache")),
         }
     }
 }
 
-/// Сетевой поиск по каталогам без обращения к SQLite. Tauri-команда
-/// вызывает его без удержания `MutexGuard`, а кеш читает/пишет отдельными
-/// короткими блокировками (иначе future не был бы `Send`: guard нельзя
-/// держать через `.await`).
+/// Сетевой поиск по каталогам без обращения к SQLite. Поиск идёт
+/// по каждому провайдеру параллельно и **потоково**: как только источник
+/// готов, результат уходит в `on_batch` (Tauri-команда проксирует его
+/// в событие для frontend). Команда вызывается без удержания
+/// `MutexGuard`, а кеш читает/пишет отдельными короткими блокировками
+/// (иначе future не был бы `Send`: guard нельзя держать через `.await`).
+///
+/// Один медленный или упавший источник не блокирует остальные:
+/// `tokio::spawn` изолирует задачи, а ошибки провайдера передаются
+/// в `on_provider_error` и не мешают выдаче.
 #[cfg(feature = "network")]
-pub async fn search_catalog_remote(
+pub async fn search_catalog_remote<F, R>(
     config: &CatalogConfig,
     query: &str,
     item_type: Option<&str>,
-) -> Result<Vec<CatalogItem>> {
+    mut on_batch: F,
+) -> Result<Vec<CatalogItem>>
+where
+    F: FnMut(ProviderBatch) -> R,
+    R: std::future::Future<Output = ()>,
+{
     let query = validate_query(query)?;
     let requested = item_type.filter(|t| *t != "all");
+    let wants = |kind: &str| requested.is_none() || requested == Some(kind);
+
+    // Прямые ссылки: Steam app id и IMDb id — точный поиск без паука.
     if let Some(id) = extract_steam_app_id(query) {
-        return steam_item_by_id(&id).await.map(|item| vec![item]);
+        let item = steam_item_by_id(&config.urls, &id).await?;
+        return Ok(vec![item]);
     }
     if let Some(id) = extract_imdb_id(query) {
-        if let Ok(item) = cinemeta_item_by_imdb(&id).await {
+        if let Ok(item) = cinemeta_item_by_imdb(&config.urls, &id).await {
             return Ok(vec![item]);
         }
     }
-    let wants = |kind: &str| requested.is_none() || requested == Some(kind);
-    let (
-        cinemeta_movie,
-        cinemeta_series,
-        tmdb_movie,
-        tmdb_series,
-        jikan_anime,
-        jikan_manga,
-        books,
-        games,
-    ) = tokio::join!(
-        async {
-            if wants("movie") {
-                Some(cinemeta_search(query, "movie").await)
-            } else {
-                None
+
+    // Каждая задача — независимый запрос к источнику. JoinSet выдаёт
+    // по готовности: кто ответил первым, тот и уехал в on_batch.
+    // Future строится ВНУТРИ задачи (async move клонирует нужные данные),
+    // поэтому заимствования не выходят за границу spawn.
+    let urls = config.urls.clone();
+    let query_owned = query.to_string();
+    let mut join_set = tokio::task::JoinSet::new();
+    if wants("movie") {
+        join_set.spawn({
+            let urls = urls.clone();
+            let query = query_owned.clone();
+            async move {
+                (
+                    "cinemeta",
+                    "movie",
+                    cinemeta_search(&urls, &query, "movie").await,
+                )
             }
-        },
-        async {
-            if wants("series") {
-                Some(cinemeta_search(query, "series").await)
-            } else {
-                None
-            }
-        },
-        async {
-            if wants("movie") {
-                if let Some(key) = config.tmdb_key.as_deref() {
-                    Some(tmdb_search(query, "movie", key).await)
-                } else {
-                    None
+        });
+        if let Some(key) = config.tmdb_key.clone() {
+            join_set.spawn({
+                let urls = urls.clone();
+                let query = query_owned.clone();
+                async move {
+                    (
+                        "tmdb",
+                        "movie",
+                        tmdb_search(&urls, &query, "movie", &key).await,
+                    )
                 }
-            } else {
-                None
+            });
+        }
+    }
+    if wants("series") {
+        join_set.spawn({
+            let urls = urls.clone();
+            let query = query_owned.clone();
+            async move {
+                (
+                    "cinemeta",
+                    "series",
+                    cinemeta_search(&urls, &query, "series").await,
+                )
             }
-        },
-        async {
-            if wants("series") {
-                if let Some(key) = config.tmdb_key.as_deref() {
-                    Some(tmdb_search(query, "series", key).await)
-                } else {
-                    None
+        });
+        if let Some(key) = config.tmdb_key.clone() {
+            join_set.spawn({
+                let urls = urls.clone();
+                let query = query_owned.clone();
+                async move {
+                    (
+                        "tmdb",
+                        "series",
+                        tmdb_search(&urls, &query, "series", &key).await,
+                    )
                 }
-            } else {
-                None
+            });
+        }
+    }
+    if wants("anime") {
+        join_set.spawn({
+            let urls = urls.clone();
+            let query = query_owned.clone();
+            async move { ("jikan", "anime", jikan_search(&urls, &query, "anime").await) }
+        });
+    }
+    if wants("manga") {
+        join_set.spawn({
+            let urls = urls.clone();
+            let query = query_owned.clone();
+            async move { ("jikan", "manga", jikan_search(&urls, &query, "manga").await) }
+        });
+    }
+    if wants("book") {
+        join_set.spawn({
+            let urls = urls.clone();
+            let query = query_owned.clone();
+            async move {
+                (
+                    "openlibrary",
+                    "book",
+                    openlibrary_search(&urls, &query).await,
+                )
             }
-        },
-        async {
-            if wants("anime") {
-                Some(jikan_search(query, "anime").await)
-            } else {
-                None
-            }
-        },
-        async {
-            if wants("manga") {
-                Some(jikan_search(query, "manga").await)
-            } else {
-                None
-            }
-        },
-        async {
-            if wants("book") {
-                Some(openlibrary_search(query).await)
-            } else {
-                None
-            }
-        },
-        async {
-            if wants("game") {
-                Some(steam_search(query).await)
-            } else {
-                None
-            }
-        },
-    );
+        });
+    }
+    if wants("game") {
+        join_set.spawn({
+            let urls = urls.clone();
+            let query = query_owned.clone();
+            async move { ("steam", "game", steam_search(&urls, &query).await) }
+        });
+    }
 
     let mut combined = Vec::new();
     let mut provider_failures = Vec::new();
     let mut successful_providers = 0usize;
-    for result in [
-        cinemeta_movie,
-        cinemeta_series,
-        tmdb_movie,
-        tmdb_series,
-        jikan_anime,
-        jikan_manga,
-        books,
-        games,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        match result {
+    while let Some(joined) = join_set.join_next().await {
+        let Ok((provider, item_type, outcome)) = joined else {
+            // Паника задачи провайдера не должна ронять весь поиск.
+            provider_failures.push(format!("источник прерван: {joined:?}"));
+            continue;
+        };
+        match outcome {
             Ok(mut found) => {
                 successful_providers += 1;
+                on_batch(ProviderBatch {
+                    provider: provider.to_string(),
+                    item_type: item_type.to_string(),
+                    items: found.clone(),
+                })
+                .await;
                 combined.append(&mut found);
             }
-            Err(error) => provider_failures.push(error.to_string()),
+            Err(error) => provider_failures.push(format!("{provider}: {error}")),
         }
     }
     if combined.is_empty() && successful_providers == 0 && !provider_failures.is_empty() {
@@ -277,7 +357,7 @@ pub async fn search_catalog_remote(
     });
     let mut seen = std::collections::HashSet::new();
     combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
-    combined.truncate(30);
+    combined.truncate(MAX_COMBINED_RESULTS);
     if combined.is_empty() {
         return Err(MyShelfError::Catalog(
             "Ничего не найдено. Попробуй другое название.".into(),
@@ -285,10 +365,28 @@ pub async fn search_catalog_remote(
     }
     Ok(combined)
 }
+
+/// Обёртка, превращающая future поиска в кортеж (провайдер, тип, результат).
+#[allow(dead_code)]
+async fn search_task(
+    provider: &'static str,
+    item_type: &'static str,
+    fut: impl std::future::Future<Output = Result<Vec<CatalogItem>>>,
+) -> (&'static str, &'static str, Result<Vec<CatalogItem>>) {
+    (provider, item_type, fut.await)
+}
 /// Скачивает обложку в локальный кеш и возвращает абсолютный путь к файлу.
 /// Frontend преобразует его через `convertFileSrc()` в URL asset-протокола.
 /// В SQLite сохраняется именно локальный путь, поэтому обложка доступна
 /// после перезапуска и без интернета.
+///
+/// Валидация многослойная (PROMPT §7): HTTP-статус, Content-Type,
+/// магические байты формата, размер файла. Уже существующий файл в кеше
+/// не считается корректным автоматически: если он нулевой длины или не
+/// распознаётся как изображение (мусор от прошлых версий), он перезаписывается.
+/// Провайдер без обложки не обязан отдавать картинку: Open Library при
+/// отсутствии cover_i отдаёт 404 — тогда возвращается None и UI показывает
+/// заглушку «Нет обложки», а битый файл не попадает на диск.
 #[cfg(feature = "network")]
 pub async fn cache_cover(
     config: &CatalogConfig,
@@ -317,7 +415,12 @@ pub async fn cache_cover(
     );
     let target = dir.join(&file_name);
     if target.exists() {
-        return Ok(Some(local_cover_path(&target)));
+        // Наличие файла ≠ корректность: старые версии могли оставить
+        // обложку-пустышку или HTML вместо картинки. Проверяем содержимое.
+        if cached_cover_is_image(&target) {
+            return Ok(Some(local_cover_path(&target)));
+        }
+        // Битый файл перезаливается: считаем кеш промахом.
     }
 
     let client = reqwest::Client::builder()
@@ -326,6 +429,18 @@ pub async fn cache_cover(
     let response = client.get(url).send().await?;
     if !response.status().is_success() {
         return Ok(None); // внешняя обложка недоступна — используем заглушку
+    }
+    // Content-Type обязан быть картинкой: Open Library и Cinemeta на
+    // отсутствующих обложках возвращают 404, но некоторые CDN отдают
+    // 200 + HTML-заглушку, которую нельзя показывать как постер.
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_lowercase();
+    if !content_type.starts_with("image/") {
+        return Ok(None);
     }
     if let Some(length) = response.content_length() {
         if length > MAX_COVER_BYTES {
@@ -336,8 +451,55 @@ pub async fn cache_cover(
     if bytes.len() as u64 > MAX_COVER_BYTES {
         return Ok(None);
     }
+    // Магические байты — последняя линия обороны: файл обязан быть
+    // JPEG/PNG/WebP/GIF, а не HTML-страницей или обрезанными данными.
+    if !bytes_look_like_image(&bytes) {
+        return Ok(None);
+    }
     std::fs::write(&target, &bytes)?;
     Ok(Some(local_cover_path(&target)))
+}
+
+/// Проверка файла в кеше: существует, ненулевой и выглядит как изображение.
+fn cached_cover_is_image(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    image_format_of(&bytes).is_some()
+}
+
+/// Формат байтов изображения по сигнатуре: JPEG (FFD8FF), PNG (89504E47),
+/// WebP (RIFF…WEBP), GIF (GIF8), BMP (424D). SVG — текстовый формат,
+/// локальные заглушки в кеш не попадают, поэтому не проверяется.
+/// None — неизвестные данные (HTML, пустышки, мусор прошлых версий).
+fn image_format_of(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 {
+        return None;
+    }
+    let is_jpeg = bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+    let is_png = bytes[0..4] == [0x89, 0x50, 0x4E, 0x47];
+    let is_gif = &bytes[0..4] == b"GIF8";
+    let is_bmp = &bytes[0..2] == b"BM";
+    let is_webp = &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
+    if is_jpeg {
+        Some("jpeg")
+    } else if is_png {
+        Some("png")
+    } else if is_webp {
+        Some("webp")
+    } else if is_gif {
+        Some("gif")
+    } else if is_bmp {
+        Some("bmp")
+    } else {
+        None
+    }
+}
+
+/// Магические байты — последняя линия обороны: файл обязан быть
+/// JPEG/PNG/WebP/GIF/BMP, а не HTML-страницей или обрезанными данными.
+fn bytes_look_like_image(bytes: &[u8]) -> bool {
+    image_format_of(bytes).is_some()
 }
 
 /// Локальный абсолютный путь к обложке. В WebView он передаётся через
@@ -358,23 +520,51 @@ fn hex_digest(raw: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Ключ кеша каталога. Публичен, чтобы Tauri-команда могла прочитать кеш
-/// короткой блокировкой до сетевого `.await`.
-pub fn cache_key_for(query: &str, item_type: Option<&str>) -> String {
+/// Ключ кеша каталога для одного провайдера. Публичен, чтобы Tauri-команда
+/// могла читать кеш короткими блокировками до сетевого `.await`.
+/// Формат `q:<запрос>|t:<тип>|p:<провайдер>`: провайдер в ключе разделяет
+/// кеш источников, и сбой одного API не портит чужие результаты.
+pub fn cache_key_for(query: &str, item_type: Option<&str>, provider: &str) -> String {
     format!(
-        "q:{}|t:{}",
+        "q:{}|t:{}|p:{}",
         query.trim().to_lowercase(),
-        item_type.unwrap_or("all")
+        item_type.unwrap_or("all"),
+        provider
+    )
+}
+
+/// Ключ с типом результата внутри провайдера. Это важно для Jikan, который
+/// обслуживает anime и manga: их результаты не должны перезаписывать друг друга.
+pub fn cache_key_for_kind(
+    query: &str,
+    item_type: Option<&str>,
+    provider: &str,
+    kind: &str,
+) -> String {
+    format!(
+        "q:{}|t:{}|p:{}|k:{}",
+        query.trim().to_lowercase(),
+        item_type.unwrap_or("all"),
+        provider,
+        kind
     )
 }
 
 // ---- TMDB ----
 
 #[cfg(feature = "network")]
-async fn tmdb_search(query: &str, item_type: &str, api_key: &str) -> Result<Vec<CatalogItem>> {
+async fn tmdb_search(
+    urls: &CatalogUrls,
+    query: &str,
+    item_type: &str,
+    api_key: &str,
+) -> Result<Vec<CatalogItem>> {
     let path = if item_type == "series" { "tv" } else { "movie" };
     let url = format!(
-        "{TMDB_BASE}/search/{path}?api_key={api_key}&query={}&language=ru-RU",
+        "{}/search/{}?api_key={}&query={}&language=ru-RU",
+        urls.tmdb_base,
+        path,
+        api_key,
         urlencode(query)
     );
     let client = http_client()?;
@@ -400,7 +590,7 @@ async fn tmdb_search(query: &str, item_type: &str, api_key: &str) -> Result<Vec<
         .unwrap_or_default();
     let mut items = Vec::new();
     for entry in results.iter().take(10) {
-        let item = tmdb_item_from_entry(entry, item_type);
+        let item = tmdb_item_from_entry(entry, item_type, &urls.tmdb_image_base);
         if item.title.is_empty() {
             continue;
         }
@@ -411,9 +601,15 @@ async fn tmdb_search(query: &str, item_type: &str, api_key: &str) -> Result<Vec<
 
 // Keyless movie/series search via the public Cinemeta catalog.
 #[cfg(feature = "network")]
-async fn cinemeta_search(query: &str, item_type: &str) -> Result<Vec<CatalogItem>> {
+async fn cinemeta_search(
+    urls: &CatalogUrls,
+    query: &str,
+    item_type: &str,
+) -> Result<Vec<CatalogItem>> {
     let url = format!(
-        "{CINEMETA_BASE}/catalog/{item_type}/top/search={}.json",
+        "{}/catalog/{}/top/search={}.json",
+        urls.cinemeta_base,
+        item_type,
         urlencode(query)
     );
     let response: serde_json::Value = http_client()?
@@ -508,10 +704,15 @@ fn parse_runtime(raw: &str) -> Option<i64> {
 }
 
 // Steam Store search is public and does not require a developer key.
+// Детали игр достаются ограниченным параллелизмом (semaphore), а не
+// последовательно: 5 игр × ~1с на запрос = 5с ожидания против ~2с.
+// Упавший appdetails не выбрасывает игру — остаётся базовый результат
+// из storesearch (tiny_image как обложка).
 #[cfg(feature = "network")]
-async fn steam_search(query: &str) -> Result<Vec<CatalogItem>> {
+async fn steam_search(urls: &CatalogUrls, query: &str) -> Result<Vec<CatalogItem>> {
     let url = format!(
-        "{STEAM_STORE_BASE}/api/storesearch/?term={}&l=russian&cc=de",
+        "{}/api/storesearch/?term={}&l=russian&cc=de",
+        urls.steam_store_base,
         urlencode(query)
     );
     let response: serde_json::Value = http_client()?
@@ -528,8 +729,16 @@ async fn steam_search(query: &str) -> Result<Vec<CatalogItem>> {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut items = Vec::new();
-    for entry in entries.into_iter().take(5) {
+
+    // Ограниченный параллелизм деталей: не серийно (медленно) и не
+    // все-сразу (магазин отклоняет залпы). Итог сохраняет порядок
+    // релевантности storesearch — как в выдаче магазина.
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(STEAM_DETAIL_CONCURRENCY));
+    let mut detail_tasks = Vec::new();
+    // Клон пяти записей: владение уходит в задачи, исходный response
+    // не удерживается borrowed через spawn.
+    let top_entries: Vec<serde_json::Value> = entries.iter().take(5).cloned().collect();
+    for entry in top_entries {
         let id = entry
             .get("id")
             .and_then(|v| v.as_i64())
@@ -538,34 +747,56 @@ async fn steam_search(query: &str) -> Result<Vec<CatalogItem>> {
         let title = entry
             .get("name")
             .and_then(|v| v.as_str())
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .to_string();
+        let tiny_cover = entry
+            .get("tiny_image")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
         if id.is_empty() || title.is_empty() {
             continue;
         }
-        if let Ok(details) = steam_item_by_id(&id).await {
-            items.push(details);
-        } else {
-            let cover = entry
-                .get("tiny_image")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
-            items.push(CatalogItem {
-                title: title.into(),
-                original_title: None,
-                item_type: "game".into(),
-                year: None,
-                description: None,
-                cover,
-                genres: Vec::new(),
-                runtime: None,
-                pages: None,
-                total_chapters: None,
-                total_episodes: None,
-                seasons: None,
-                provider: "steam".into(),
-                provider_id: id.clone(),
-                source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")),
-            });
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| MyShelfError::Internal("семофор Steam закрыт".into()))?;
+        let urls = urls.clone();
+        let id_for_task = id.clone();
+        detail_tasks.push(tokio::spawn(async move {
+            let _permit = permit;
+            let details = steam_item_by_id(&urls, &id_for_task).await;
+            (id_for_task, title, tiny_cover, details)
+        }));
+    }
+    let mut items = Vec::new();
+    for task in detail_tasks {
+        let Ok((id, title, tiny_cover, details)) = task.await else {
+            continue;
+        };
+        match details {
+            Ok(item) => items.push(item),
+            Err(_) => {
+                // Детали не получены — игра остаётся в выдаче с базовыми
+                // данными storesearch (tiny_image как обложка).
+                items.push(CatalogItem {
+                    title,
+                    original_title: None,
+                    item_type: "game".into(),
+                    year: None,
+                    description: None,
+                    cover: tiny_cover,
+                    genres: Vec::new(),
+                    runtime: None,
+                    pages: None,
+                    total_chapters: None,
+                    total_episodes: None,
+                    seasons: None,
+                    provider: "steam".into(),
+                    provider_id: id.clone(),
+                    source_url: Some(format!("{}/app/{}/", urls.steam_store_base, id)),
+                });
+            }
         }
     }
     Ok(items)
@@ -598,9 +829,9 @@ fn extract_imdb_id(query: &str) -> Option<String> {
 }
 
 #[cfg(feature = "network")]
-async fn cinemeta_item_by_imdb(id: &str) -> Result<CatalogItem> {
+async fn cinemeta_item_by_imdb(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
     for kind in ["movie", "series"] {
-        let url = format!("{CINEMETA_BASE}/meta/{kind}/{id}.json");
+        let url = format!("{}/meta/{}/{}.json", urls.cinemeta_base, kind, id);
         let response = http_client()?.get(&url).send().await?;
         if !response.status().is_success() {
             continue;
@@ -664,8 +895,11 @@ async fn cinemeta_item_by_imdb(id: &str) -> Result<CatalogItem> {
 }
 
 #[cfg(feature = "network")]
-async fn steam_item_by_id(id: &str) -> Result<CatalogItem> {
-    let url = format!("{STEAM_STORE_BASE}/api/appdetails?appids={id}&l=russian&cc=de");
+async fn steam_item_by_id(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
+    let url = format!(
+        "{}/api/appdetails?appids={}&l=russian&cc=de",
+        urls.steam_store_base, id
+    );
     let response: serde_json::Value = http_client()?
         .get(&url)
         .send()
@@ -732,20 +966,165 @@ async fn steam_item_by_id(id: &str) -> Result<CatalogItem> {
         seasons: None,
         provider: "steam".into(),
         provider_id: id.into(),
-        source_url: Some(format!("{STEAM_STORE_BASE}/app/{id}/")),
+        source_url: Some(format!("{}/app/{}/", urls.steam_store_base, id)),
+    })
+}
+
+/// Карточка TMDB по ID: используется refetch_cover для пере-получения
+/// обложки (poster_path → полный URL через image base).
+#[cfg(feature = "network")]
+async fn tmdb_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result<CatalogItem> {
+    // ID у TMDB различается для movie и tv — пробуем оба конечных точки.
+    for kind in ["movie", "tv"] {
+        let url = format!("{}/{}/{}?language=ru-RU", urls.tmdb_base, kind, external_id);
+        let response = http_client()?.get(&url).send().await?;
+        if !response.status().is_success() {
+            continue;
+        }
+        let entry: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {e}")))?;
+        let item_type = if kind == "tv" { "series" } else { "movie" };
+        let parsed = tmdb_item_from_entry(&entry, item_type, &urls.tmdb_image_base);
+        if !parsed.title.is_empty() {
+            return Ok(parsed);
+        }
+    }
+    Err(MyShelfError::Catalog("Карточка TMDB не найдена".into()))
+}
+
+/// Карточка Jikan по mal_id: аниме или манга — whichever отвечает.
+#[cfg(feature = "network")]
+async fn jikan_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result<CatalogItem> {
+    for kind in ["anime", "manga"] {
+        let url = format!("{}/{}/full/{}", urls.jikan_base, kind, external_id);
+        let response = http_client()?.get(&url).send().await?;
+        if !response.status().is_success() {
+            continue;
+        }
+        let body: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {e}")))?;
+        let Some(entry) = body.get("data").cloned() else {
+            continue;
+        };
+        // Достаём поля как в jikan_search: title, images.jpg.large_image_url.
+        let title = entry
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let cover = entry
+            .pointer("/images/jpg/large_image_url")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        return Ok(CatalogItem {
+            title: title.to_string(),
+            original_title: entry
+                .get("title_japanese")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            item_type: kind.into(),
+            year: entry
+                .pointer("/prop/from/year")
+                .and_then(|v| v.as_i64())
+                .or_else(|| entry.get("year").and_then(|v| v.as_i64())),
+            description: entry
+                .get("synopsis")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            cover,
+            genres: Vec::new(),
+            runtime: None,
+            pages: None,
+            total_chapters: entry.get("chapters").and_then(|v| v.as_i64()),
+            total_episodes: entry.get("episodes").and_then(|v| v.as_i64()),
+            seasons: entry.get("seasons").and_then(|v| v.as_i64()),
+            provider: "jikan".into(),
+            provider_id: external_id.to_string(),
+            source_url: entry
+                .get("url")
+                .and_then(|u| u.as_str())
+                .map(str::to_string),
+        });
+    }
+    Err(MyShelfError::Catalog("Карточка Jikan не найдена".into()))
+}
+
+/// Карточка Open Library по ключу работы (например /works/OL…).
+#[cfg(feature = "network")]
+async fn openlibrary_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result<CatalogItem> {
+    let key = if external_id.starts_with('/') {
+        external_id.to_string()
+    } else {
+        format!("/{external_id}")
+    };
+    let url = format!("{}{}.json", urls.openlib_base, key);
+    let response = http_client()?.get(&url).send().await?;
+    if !response.status().is_success() {
+        return Err(MyShelfError::Catalog(
+            "Карточка Open Library не найдена".into(),
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {e}")))?;
+    let title = body
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if title.is_empty() {
+        return Err(MyShelfError::Catalog(
+            "Карточка Open Library не найдена".into(),
+        ));
+    }
+    // cover_id/cover_i из работы → URL обложки.
+    let cover = body
+        .get("cover_id")
+        .and_then(|v| v.as_i64())
+        .map(|id| format!("{}/b/id/{}-L.jpg", urls.openlib_cover_base, id));
+    Ok(CatalogItem {
+        title: title.to_string(),
+        original_title: None,
+        item_type: "book".into(),
+        year: body
+            .get("first_publish_date")
+            .and_then(|v| v.as_str())
+            .and_then(|y| y.get(..4))
+            .and_then(|y| y.parse::<i64>().ok()),
+        description: None,
+        cover,
+        genres: Vec::new(),
+        runtime: None,
+        pages: None,
+        total_chapters: None,
+        total_episodes: None,
+        seasons: None,
+        provider: "openlibrary".into(),
+        provider_id: external_id.to_string(),
+        source_url: Some(format!("{}{}", urls.openlib_base, key)),
     })
 }
 
 // ---- Jikan (MyAnimeList) ----
 
 #[cfg(feature = "network")]
-async fn jikan_search(query: &str, item_type: &str) -> Result<Vec<CatalogItem>> {
+async fn jikan_search(
+    urls: &CatalogUrls,
+    query: &str,
+    item_type: &str,
+) -> Result<Vec<CatalogItem>> {
     let kind = if item_type == "manga" {
         "manga"
     } else {
         "anime"
     };
-    let url = format!("{JIKAN_BASE}/{kind}?q={}&limit=10", urlencode(query));
+    let url = format!("{}/{kind}?q={}&limit=10", urls.jikan_base, urlencode(query));
     let client = http_client()?;
     let response: serde_json::Value = client
         .get(&url)
@@ -865,9 +1244,10 @@ fn parse_jikan_duration(raw: &str) -> Option<i64> {
 // ---- Open Library ----
 
 #[cfg(feature = "network")]
-async fn openlibrary_search(query: &str) -> Result<Vec<CatalogItem>> {
+async fn openlibrary_search(urls: &CatalogUrls, query: &str) -> Result<Vec<CatalogItem>> {
     let url = format!(
-        "{OPENLIB_BASE}/search.json?q={}&limit=10&fields=title,author_name,first_publish_year,key,cover_i",
+        "{}/search.json?q={}&limit=10&fields=title,author_name,first_publish_year,key,cover_i",
+        urls.openlib_base,
         urlencode(query)
     );
     let client = http_client()?;
@@ -898,7 +1278,7 @@ async fn openlibrary_search(query: &str) -> Result<Vec<CatalogItem>> {
         let cover = doc
             .get("cover_i")
             .and_then(|v| v.as_i64())
-            .map(|id| format!("{OPENLIB_COVER_BASE}/b/id/{id}-L.jpg"));
+            .map(|id| format!("{}/b/id/{}-L.jpg", urls.openlib_cover_base, id));
         items.push(CatalogItem {
             title: title.to_string(),
             original_title: doc
@@ -926,7 +1306,7 @@ async fn openlibrary_search(query: &str) -> Result<Vec<CatalogItem>> {
             source_url: doc
                 .get("key")
                 .and_then(|k| k.as_str())
-                .map(|k| format!("{OPENLIB_BASE}{k}")),
+                .map(|k| format!("{}{}", urls.openlib_base, k)),
         });
     }
     Ok(items)
@@ -972,7 +1352,11 @@ fn urlencode(raw: &str) -> String {
 
 /// Выделение одной записи TMDB в CatalogItem (используется и парсером,
 /// и тестами).
-fn tmdb_item_from_entry(entry: &serde_json::Value, item_type: &str) -> CatalogItem {
+fn tmdb_item_from_entry(
+    entry: &serde_json::Value,
+    item_type: &str,
+    image_base: &str,
+) -> CatalogItem {
     let title = entry
         .get(if item_type == "series" {
             "name"
@@ -1015,7 +1399,7 @@ fn tmdb_item_from_entry(entry: &serde_json::Value, item_type: &str) -> CatalogIt
         cover: entry
             .get("poster_path")
             .and_then(|v| v.as_str())
-            .map(|p| format!("{TMDB_IMAGE_BASE}{p}")),
+            .map(|p| format!("{image_base}{p}")),
         genres: tmdb_genres(entry, item_type),
         runtime: None,
         pages: None,
@@ -1064,6 +1448,45 @@ pub fn catalog_item_to_payload(found: &CatalogItem) -> crate::dto::ItemPayload {
 
 /// Локальная заглушка, если обложку не удалось скачать или интернета нет.
 pub const COVER_PLACEHOLDER: &str = "assets/poster-generic.svg";
+
+/// Пере-получение обложки записи с внешним ID провайдера (PROMPT §8):
+/// для записей, у которых обложка не скачалась при добавлении (офлайн,
+/// битая ссылка, мусор в кеше от старых версий). Запись не удаляется и
+/// не пересоздаётся — только обновляется поле cover.
+///
+/// Возвращает локальный путь к новой обложке, либо None, если провайдер
+/// не известен, внешнего ID нет или обложку снова не удалось скачать:
+/// тогда запись остаётся с прежним значением (или заглушкой UI).
+#[cfg(feature = "network")]
+pub async fn refetch_cover(
+    config: &CatalogConfig,
+    provider: &str,
+    external_id: &str,
+    item_id: &str,
+) -> Result<Option<String>> {
+    if provider.trim().is_empty() || external_id.trim().is_empty() {
+        return Ok(None);
+    }
+    // Перезапрос «карточки» источника по ID: в ответе есть свежий URL
+    // обложки. Обращение — одно на запись, по явному запросу пользователя;
+    // при открытии библиотеки никаких фоновых сетевых запросов нет.
+    let card = match provider {
+        "steam" => steam_item_by_id(&config.urls, external_id).await,
+        "cinemeta" => cinemeta_item_by_imdb(&config.urls, external_id).await,
+        "tmdb" => tmdb_item_by_id(&config.urls, external_id).await,
+        "jikan" => jikan_item_by_id(&config.urls, external_id).await,
+        "openlibrary" => openlibrary_item_by_id(&config.urls, external_id).await,
+        _ => return Ok(None),
+    };
+    // Провайдер недоступен или обложки у карточки нет — запись не трогаем.
+    let Ok(Some(fresh_url)) = card.map(|item| item.cover) else {
+        return Ok(None);
+    };
+    if !fresh_url.starts_with("http://") && !fresh_url.starts_with("https://") {
+        return Ok(None);
+    }
+    cache_cover(config, item_id, &fresh_url).await
+}
 
 /// Применяет правки пользователя поверх автозаполнения каталога.
 /// `Some(None)` в double-option полях означает осознанную очистку поля.
@@ -1243,8 +1666,22 @@ mod tests {
 
     #[test]
     fn cache_key_normalizes_query_and_type() {
-        assert_eq!(cache_key_for("  Дюна ", None), "q:дюна|t:all");
-        assert_eq!(cache_key_for("Dune", Some("movie")), "q:dune|t:movie");
+        assert_eq!(
+            cache_key_for("  Дюна ", None, "tmdb"),
+            "q:дюна|t:all|p:tmdb"
+        );
+        assert_eq!(
+            cache_key_for("Dune", Some("movie"), "openlibrary"),
+            "q:dune|t:movie|p:openlibrary"
+        );
+        assert_eq!(
+            cache_key_for_kind("Attack", None, "jikan", "anime"),
+            "q:attack|t:all|p:jikan|k:anime"
+        );
+        assert_ne!(
+            cache_key_for_kind("Attack", None, "jikan", "anime"),
+            cache_key_for_kind("Attack", None, "jikan", "manga")
+        );
     }
 
     #[test]
@@ -1314,12 +1751,12 @@ mod tests {
     #[test]
     fn tmdb_source_url_built() {
         let entry = serde_json::json!({"id": 438631, "title": "Дюна", "genre_ids": []});
-        let item = tmdb_item_from_entry(&entry, "movie");
+        let item = tmdb_item_from_entry(&entry, "movie", "https://image.tmdb.org/t/p/w500");
         assert_eq!(
             item.source_url.as_deref(),
             Some("https://www.themoviedb.org/movie/438631")
         );
-        let tv = tmdb_item_from_entry(&entry, "series");
+        let tv = tmdb_item_from_entry(&entry, "series", "https://image.tmdb.org/t/p/w500");
         assert_eq!(
             tv.source_url.as_deref(),
             Some("https://www.themoviedb.org/tv/438631")
@@ -1394,6 +1831,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = CatalogConfig {
             tmdb_key: None,
+            urls: CatalogUrls::default(),
             cover_cache_dir: Some(dir.path().join("cover_cache")),
         };
         let repo = crate::repository::Repository::open_in_memory().unwrap();

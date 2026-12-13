@@ -11,9 +11,10 @@ use myshelf_core::dto::{
 };
 use myshelf_core::error::{MyShelfError, Result};
 use myshelf_core::repository::Repository;
+use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Глобальное состояние: БД и конфиг каталогов.
 pub struct AppState {
@@ -294,32 +295,313 @@ fn delete_tag(state: State<AppState>, tag: String) -> Result<i64> {
 
 // ---- Каталоги ----
 
-/// Сетевой поиск по каталогам. Блокировка БД берётся только на чтение/запись
-/// кеша короткими отрезками: `MutexGuard` нельзя держать через `.await`.
+/// Событие прогресса поиска для frontend: один источник готов.
+/// Формат согласован с `frontend/src/api.js` (catalog:progress listener).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogProgress {
+    /// ID запроса: frontend игнорирует события чужих (устаревших) запросов.
+    request_id: u64,
+    provider: String,
+    item_type: String,
+    count: usize,
+    /// Полная партия результатов: frontend добавляет её сразу, не ожидая invoke.
+    items: Vec<CatalogItem>,
+}
+
+/// Итоговое событие поиска: все источники завершились.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogDone {
+    request_id: u64,
+    failed_providers: Vec<String>,
+}
+
+/// Кеш поиска живёт столько же, сколько раньше (72 часа), но теперь
+/// по каждому провайдеру отдельно: сбой одного API не вытесняет
+/// результаты остальных из кеша, а ошибочный пустой ответ не
+/// запоминается как «успех».
+const SEARCH_CACHE_HOURS: i64 = 72;
+
+/// Сетевой поиск по каталогам с потоковой выдачей. Блокировка БД берётся
+/// только на чтение/запись кеша короткими отрезками: `MutexGuard` нельзя
+/// держать через `.await`. Каждый готовый источник сразу отправляет
+/// событие `catalog:progress` с request_id — frontend дорисовывает
+/// результаты до завершения всего поиска. Итоговый список команда
+/// возвращает как раньше (совместимость контракта).
 #[tauri::command]
 async fn search_catalog(
+    app: AppHandle,
     state: State<'_, AppState>,
     query: String,
     item_type: Option<String>,
+    request_id: Option<u64>,
 ) -> Result<Vec<CatalogItem>> {
+    let request_id = request_id.unwrap_or_default();
     let query = catalog::validate_query(&query)?.to_string();
-    let cache_key = catalog::cache_key_for(&query, item_type.as_deref());
 
+    // Кеш читается по каждому провайдеру отдельно. Провайдеры, чьи
+    // результаты уже в кеше, не опрашиваются по сети повторно; кеш
+    // ошибки не содержит (ошибки не кешируются), поэтому упавший в
+    // прошлый раз источник будет запрошен снова.
+    let requested_type = item_type.as_deref();
+    let wants = |kind: &str| {
+        requested_type.is_none() || requested_type == Some("all") || requested_type == Some(kind)
+    };
+    let providers: Vec<(&'static str, &'static str)> = {
+        let mut list = Vec::new();
+        if wants("movie") {
+            list.push(("cinemeta", "movie"));
+            list.push(("tmdb", "movie"));
+        }
+        if wants("series") {
+            list.push(("cinemeta", "series"));
+            list.push(("tmdb", "series"));
+        }
+        if wants("anime") {
+            list.push(("jikan", "anime"));
+        }
+        if wants("manga") {
+            list.push(("jikan", "manga"));
+        }
+        if wants("book") {
+            list.push(("openlibrary", "book"));
+        }
+        if wants("game") {
+            list.push(("steam", "game"));
+        }
+        list
+    };
+
+    // ТМDB нужен только с ключом — без ключа его записи в кеше не ждём.
+    let tmdb_key_present = { config(&state)?.tmdb_key.is_some() };
+    let mut cached_batches: Vec<catalog::ProviderBatch> = Vec::new();
+    let mut uncached_providers: Vec<(&'static str, &'static str)> = Vec::new();
     {
         let repository = repo(&state)?;
-        if let Some(cached) = repository.cache_get(&cache_key, 72)? {
-            return Ok(cached);
+        for (provider, kind) in providers {
+            if provider == "tmdb" && !tmdb_key_present {
+                continue;
+            }
+            let key = catalog::cache_key_for_kind(&query, requested_type, provider, kind);
+            match repository.cache_get(&key, SEARCH_CACHE_HOURS) {
+                Ok(Some(items)) => cached_batches.push(catalog::ProviderBatch {
+                    provider: provider.to_string(),
+                    item_type: kind.to_string(),
+                    items,
+                }),
+                _ => uncached_providers.push((provider, kind)),
+            }
         }
     }
 
-    let config = { config(&state)?.clone() };
-    let results = catalog::search_catalog_remote(&config, &query, item_type.as_deref()).await?;
-
-    {
-        let repository = repo(&state)?;
-        repository.cache_put(&cache_key, &query, item_type.as_deref(), "remote", &results)?;
+    // Кеш — тоже валидные результаты: их видно сразу, без сети.
+    for batch in &cached_batches {
+        let _ = app.emit(
+            "catalog:progress",
+            CatalogProgress {
+                request_id,
+                provider: batch.provider.clone(),
+                item_type: batch.item_type.clone(),
+                count: batch.items.len(),
+                items: batch.items.clone(),
+            },
+        );
     }
-    Ok(results)
+
+    if uncached_providers.is_empty() {
+        let combined = finalize_combined(&cached_batches, &query);
+        let _ = app.emit(
+            "catalog:done",
+            CatalogDone {
+                request_id,
+                failed_providers: Vec::new(),
+            },
+        );
+        if combined.is_empty() {
+            return Err(MyShelfError::Catalog(
+                "Ничего не найдено. Попробуй другое название.".into(),
+            ));
+        }
+        return Ok(combined);
+    }
+
+    // Сетевой поиск по некешированным провайдерам. `search_catalog_remote`
+    // сам посылает партии по мере готовности — колбэк пробрасывает их в
+    // события WebView.
+    let config = { config(&state)?.clone() };
+    let app_handle = app.clone();
+    let mut provider_errors: Vec<String> = Vec::new();
+    let progress_app = app_handle.clone();
+    // В callback попадают только успешно завершившиеся провайдеры, включая
+    // успешный пустой ответ. Это позволяет не кешировать сетевые ошибки.
+    let successful_batches = std::sync::Arc::new(Mutex::new(std::collections::HashMap::<
+        String,
+        catalog::ProviderBatch,
+    >::new()));
+    let callback_batches = successful_batches.clone();
+    let result = catalog::search_catalog_remote(&config, &query, requested_type, |batch| {
+        let app = progress_app.clone();
+        let batches = callback_batches.clone();
+        async move {
+            if let Ok(mut completed) = batches.lock() {
+                completed.insert(
+                    format!("{}:{}", batch.provider, batch.item_type),
+                    batch.clone(),
+                );
+            }
+            let _ = app.emit(
+                "catalog:progress",
+                CatalogProgress {
+                    request_id,
+                    provider: batch.provider.clone(),
+                    item_type: batch.item_type.clone(),
+                    count: batch.items.len(),
+                    items: batch.items.clone(),
+                },
+            );
+        }
+    })
+    .await;
+
+    let completed: Vec<catalog::ProviderBatch> = successful_batches
+        .lock()
+        .map(|batches| batches.values().cloned().collect())
+        .unwrap_or_default();
+    // Кешируем только провайдеров, для которых callback получил успешный
+    // ответ. Успешный пустой список тоже кешируется, а сетевая ошибка —
+    // нет: упавший источник будет запрошен повторно при следующем поиске.
+    for batch in &completed {
+        if let Ok(repository) = repo(&state) {
+            let key = catalog::cache_key_for_kind(
+                &query,
+                requested_type,
+                &batch.provider,
+                &batch.item_type,
+            );
+            let _ =
+                repository.cache_put(&key, &query, requested_type, &batch.provider, &batch.items);
+        }
+    }
+
+    let combined = match result {
+        Ok(fresh) => {
+            // Объединяем кеш + свежие успешные партии и применяем общий порядок.
+            let mut all = cached_batches;
+            all.extend(completed);
+            // Прямые ID-запросы возвращают результат без callback.
+            if all.is_empty() && !fresh.is_empty() {
+                all.extend(provider_batches_from(&fresh));
+            }
+            finalize_combined(&all, &query)
+        }
+        Err(error) => {
+            // Сеть упала целиком (нет интернета): кеш всё равно отдаём,
+            // если он есть — частичный результат лучше пустоты. Успешные
+            // партии (в том числе пустые) уже закешированы выше.
+            provider_errors.push(error.to_string());
+            let mut all = cached_batches;
+            all.extend(completed);
+            let combined = finalize_combined(&all, &query);
+            if combined.is_empty() {
+                return Err(error);
+            }
+            combined
+        }
+    };
+
+    let _ = app.emit(
+        "catalog:done",
+        CatalogDone {
+            request_id,
+            failed_providers: provider_errors,
+        },
+    );
+    if combined.is_empty() {
+        return Err(MyShelfError::Catalog(
+            "Ничего не найдено. Попробуй другое название.".into(),
+        ));
+    }
+    Ok(combined)
+}
+
+/// Сборка смешанного списка из партий провайдеров: релевантность
+/// названия (точное совпадение → префикс → остальное), дедупликация
+/// provider:provider_id, максимум 30 записей — как в поиске до кеша.
+fn finalize_combined(batches: &[catalog::ProviderBatch], query: &str) -> Vec<CatalogItem> {
+    let mut combined: Vec<CatalogItem> = batches
+        .iter()
+        .flat_map(|batch| batch.items.iter().cloned())
+        .collect();
+    let normalized = query.to_lowercase();
+    combined.sort_by_key(|item| {
+        let title = item.title.to_lowercase();
+        let original = item.original_title.as_deref().unwrap_or("").to_lowercase();
+        if title == normalized || original == normalized {
+            0
+        } else if title.starts_with(&normalized) || original.starts_with(&normalized) {
+            1
+        } else {
+            2
+        }
+    });
+    let mut seen = std::collections::HashSet::new();
+    combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
+    combined.truncate(30);
+    combined
+}
+
+/// Разбивает итоговый список на партии по провайдерам для кеша.
+/// Группировка идёт по фактическим provider/type элементов, поэтому
+/// прямой ID-запрос (Steam/IMDb) не создаёт пустых партий для остальных
+/// источников и не засоряет их кеш ложными «ничего не найдено».
+fn provider_batches_from(items: &[CatalogItem]) -> Vec<catalog::ProviderBatch> {
+    let mut grouped: std::collections::HashMap<(String, String), Vec<CatalogItem>> =
+        std::collections::HashMap::new();
+    for item in items {
+        grouped
+            .entry((item.provider.clone(), item.item_type.clone()))
+            .or_default()
+            .push(item.clone());
+    }
+    grouped
+        .into_iter()
+        .map(|((provider, item_type), items)| catalog::ProviderBatch {
+            provider,
+            item_type,
+            items,
+        })
+        .collect()
+}
+
+/// Пере-получение обложки существующей записи (PROMPT §8): запись с
+/// внешним ID провайдера, у которой обложка не скачалась, может её
+/// безопасно перезапросить. Библиотека при открытии ничего не качает —
+/// только по этому явному вызову.
+#[tauri::command]
+async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<MediaItem> {
+    let (provider, external_id) = {
+        let repository = repo(&state)?;
+        let item = repository.get_item(&id)?;
+        (item.external_provider.clone(), item.external_id.clone())
+    };
+    let (Some(provider), Some(external_id)) = (provider, external_id) else {
+        // Без внешнего ID перезапрос невозможен — запись не трогаем.
+        return repo(&state)?.get_item(&id);
+    };
+    let config = { config(&state)?.clone() };
+    let cover = catalog::refetch_cover(&config, &provider, &external_id, &id).await?;
+    let repository = repo(&state)?;
+    match cover {
+        Some(local_path) => repository.update_item(
+            &id,
+            &ItemPayload {
+                cover: Some(Some(local_path)),
+                ..Default::default()
+            },
+        ),
+        None => repository.get_item(&id),
+    }
 }
 
 /// Добавление произведения из каталога: сохраняет все метаданные
@@ -442,6 +724,7 @@ pub fn run() {
             rename_tag,
             delete_tag,
             search_catalog,
+            refetch_item_cover,
             create_item_from_catalog,
             update_preferences,
             get_stats,

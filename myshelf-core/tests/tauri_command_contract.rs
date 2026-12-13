@@ -4,7 +4,7 @@
 //! каждой команды через прямые вызовы ядра. Реальная компиляция myshelf-app
 //! выполняется на Windows-машине (см. README, раздел «Ограничения»).
 
-use myshelf_core::catalog::{self, CatalogConfig};
+use myshelf_core::catalog::{self, CatalogConfig, CatalogUrls};
 use myshelf_core::clock::Clock;
 use myshelf_core::dto::{CatalogItem, ItemPayload, RecommendationContext};
 use myshelf_core::repository::Repository;
@@ -119,6 +119,7 @@ fn all_tauri_command_bodies_run_against_core() {
     let dir = tempfile::tempdir().unwrap();
     let config = CatalogConfig {
         tmdb_key: None,
+        urls: CatalogUrls::default(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
     };
     let found = CatalogItem {

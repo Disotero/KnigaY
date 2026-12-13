@@ -510,7 +510,7 @@ pub struct ImportResult {
 
 // ---- Валидация enum-значений ----
 
-pub const ITEM_TYPES: [&str; 6] = ["movie", "series", "anime", "manga", "book", "video"];
+pub const ITEM_TYPES: [&str; 7] = ["movie", "series", "anime", "manga", "book", "video", "game"];
 pub const STATUSES: [&str; 6] = [
     "want",
     "in_progress",
