@@ -305,6 +305,8 @@ struct CatalogProgress {
     provider: String,
     item_type: String,
     count: usize,
+    /// Полная партия результатов: frontend добавляет её сразу, не ожидая invoke.
+    items: Vec<CatalogItem>,
 }
 
 /// Итоговое событие поиска: все источники завершились.
@@ -381,7 +383,7 @@ async fn search_catalog(
             if provider == "tmdb" && !tmdb_key_present {
                 continue;
             }
-            let key = catalog::cache_key_for(&query, requested_type, provider);
+            let key = catalog::cache_key_for_kind(&query, requested_type, provider, kind);
             match repository.cache_get(&key, SEARCH_CACHE_HOURS) {
                 Ok(Some(items)) => cached_batches.push(catalog::ProviderBatch {
                     provider: provider.to_string(),
@@ -402,6 +404,7 @@ async fn search_catalog(
                 provider: batch.provider.clone(),
                 item_type: batch.item_type.clone(),
                 count: batch.items.len(),
+                items: batch.items.clone(),
             },
         );
     }
@@ -430,9 +433,22 @@ async fn search_catalog(
     let app_handle = app.clone();
     let mut provider_errors: Vec<String> = Vec::new();
     let progress_app = app_handle.clone();
+    // В callback попадают только успешно завершившиеся провайдеры, включая
+    // успешный пустой ответ. Это позволяет не кешировать сетевые ошибки.
+    let successful_batches = std::sync::Arc::new(Mutex::new(
+        std::collections::HashMap::<String, catalog::ProviderBatch>::new(),
+    ));
+    let callback_batches = successful_batches.clone();
     let result = catalog::search_catalog_remote(&config, &query, requested_type, |batch| {
         let app = progress_app.clone();
+        let batches = callback_batches.clone();
         async move {
+            if let Ok(mut completed) = batches.lock() {
+                completed.insert(
+                    format!("{}:{}", batch.provider, batch.item_type),
+                    batch.clone(),
+                );
+            }
             let _ = app.emit(
                 "catalog:progress",
                 CatalogProgress {
@@ -440,6 +456,7 @@ async fn search_catalog(
                     provider: batch.provider.clone(),
                     item_type: batch.item_type.clone(),
                     count: batch.items.len(),
+                    items: batch.items.clone(),
                 },
             );
         }
@@ -448,29 +465,31 @@ async fn search_catalog(
 
     let combined = match result {
         Ok(fresh) => {
-            // Кешируем только успешные партии провайдеров (ошибка не
-            // превращается в «пустой успех»). Пустой результат успешного
-            // провайдера кешируется — «нет находок» это валидный ответ.
-            for (provider, _kind) in &uncached_providers {
-                let items: Vec<CatalogItem> = fresh
-                    .iter()
-                    .filter(|item| item.provider == *provider)
-                    .cloned()
-                    .collect();
+            let completed: Vec<catalog::ProviderBatch> = successful_batches
+                .lock()
+                .map(|batches| batches.values().cloned().collect())
+                .unwrap_or_default();
+            // Кешируем только провайдеров, для которых callback получил
+            // успешный ответ. Успешный пустой список кешируется; ошибка — нет.
+            for batch in &completed {
                 if let Ok(repository) = repo(&state) {
-                    let key = catalog::cache_key_for(&query, requested_type, provider);
-                    let _ = repository.cache_put(&key, &query, requested_type, provider, &items);
+                    let key = catalog::cache_key_for_kind(
+                        &query,
+                        requested_type,
+                        &batch.provider,
+                        &batch.item_type,
+                    );
+                    let _ = repository.cache_put(
+                        &key, &query, requested_type, &batch.provider, &batch.items,
+                    );
                 }
             }
-            // Объединяем кеш + свежие результаты и применяем общий порядок.
+            // Объединяем кеш + свежие успешные партии и применяем общий порядок.
             let mut all = cached_batches;
-            let mut fresh_batches = provider_batches_from(&fresh, &uncached_providers);
-            for batch in &mut fresh_batches {
-                all.push(catalog::ProviderBatch {
-                    provider: batch.provider.clone(),
-                    item_type: batch.item_type.clone(),
-                    items: batch.items.clone(),
-                });
+            all.extend(completed);
+            // Прямые ID-запросы возвращают результат без callback.
+            if all.is_empty() && !fresh.is_empty() {
+                all.extend(provider_batches_from(&fresh, &uncached_providers));
             }
             finalize_combined(&all, &query)
         }

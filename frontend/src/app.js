@@ -1178,7 +1178,10 @@ async function catalogSearch(queryOverride = null) {
       query !== state.catalogQuery.trim()
     )
       return;
-    state.catalogResults = Array.isArray(results) ? results : [];
+    state.catalogResults = mergeCatalogResults(
+      state.catalogResults,
+      Array.isArray(results) ? results : [],
+    );
     if (!state.catalogResults.length) {
       state.catalogSearchError = "Ничего не найдено. Попробуй другое название.";
     }
@@ -1202,12 +1205,35 @@ async function catalogSearch(queryOverride = null) {
 
 // Потоковые результаты: источник ответил — карточки дорисовываются сразу,
 // не дожидаясь остальных каталогов. Событие чужого запроса игнорируется.
+function mergeCatalogResults(existing, incoming) {
+  const merged = [];
+  const seen = new Set();
+  for (const item of [...(existing || []), ...(incoming || [])]) {
+    if (!item) continue;
+    const provider = String(item.provider || "").toLowerCase();
+    const providerId = String(item.providerId ?? item.provider_id ?? "");
+    const fallback = `${String(item.type || item.itemType || "").toLowerCase()}:${String(item.title || "").trim().toLowerCase()}`;
+    const key = provider && providerId ? `${provider}:${providerId}` : fallback;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(item);
+  }
+  return merged;
+}
+
 async function handleCatalogProgress(payload) {
   if (!payload || Number(payload.requestId) !== api._catalogRequestSeq) return;
   if (!state.catalogSearchLoading) return;
   const provider = String(payload.provider || "");
   if (provider && !state.catalogProvidersDone.includes(provider)) {
     state.catalogProvidersDone.push(provider);
+  }
+  // Каждая партия приходит вместе с событием: показываем её сразу,
+  // а итоговый invoke позже только дополнит список без дубликатов.
+  if (Array.isArray(payload.items) && payload.items.length) {
+    state.catalogResults = mergeCatalogResults(state.catalogResults, payload.items);
+    state.catalogSearchError = "";
+    updateCatalogResults();
   }
   updateCatalogStatus();
 }

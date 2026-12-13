@@ -525,11 +525,23 @@ fn hex_digest(raw: &str) -> String {
 /// Формат `q:<запрос>|t:<тип>|p:<провайдер>`: провайдер в ключе разделяет
 /// кеш источников, и сбой одного API не портит чужие результаты.
 pub fn cache_key_for(query: &str, item_type: Option<&str>, provider: &str) -> String {
+    cache_key_for_kind(query, item_type, provider, "all")
+}
+
+/// Ключ с типом результата внутри провайдера. Это важно для Jikan, который
+/// обслуживает anime и manga: их результаты не должны перезаписывать друг друга.
+pub fn cache_key_for_kind(
+    query: &str,
+    item_type: Option<&str>,
+    provider: &str,
+    kind: &str,
+) -> String {
     format!(
-        "q:{}|t:{}|p:{}",
+        "q:{}|t:{}|p:{}|k:{}",
         query.trim().to_lowercase(),
         item_type.unwrap_or("all"),
-        provider
+        provider,
+        kind
     )
 }
 
@@ -1656,6 +1668,14 @@ mod tests {
         assert_eq!(
             cache_key_for("Dune", Some("movie"), "openlibrary"),
             "q:dune|t:movie|p:openlibrary"
+        );
+        assert_eq!(
+            cache_key_for_kind("Attack", None, "jikan", "anime"),
+            "q:attack|t:all|p:jikan|k:anime"
+        );
+        assert_ne!(
+            cache_key_for_kind("Attack", None, "jikan", "anime"),
+            cache_key_for_kind("Attack", None, "jikan", "manga")
         );
     }
 
