@@ -109,6 +109,7 @@ fn offline_addition_works_without_catalog() {
         seasons: None,
         provider: "tmdb".into(),
         provider_id: "12345".into(),
+        popularity_score: None,
         source_url: Some("https://www.themoviedb.org/movie/12345".into()),
     };
     let item = catalog::create_item_with_cover_sync(&repo, &config, &found, None).unwrap();
