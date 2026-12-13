@@ -480,6 +480,7 @@ fn catalog_cache_roundtrip() {
         seasons: None,
         provider: "tmdb".into(),
         provider_id: "438631".into(),
+        popularity_score: None,
         source_url: None,
     }];
     repo.cache_put("q:дюна|t:movie", "дюна", Some("movie"), "tmdb", &sample)
