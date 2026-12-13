@@ -140,6 +140,7 @@ fn sample_item(provider: &str, provider_id: &str, title: &str) -> CatalogItem {
         seasons: None,
         provider: provider.into(),
         provider_id: provider_id.into(),
+        popularity_score: None,
         source_url: None,
     }
 }
@@ -340,6 +341,7 @@ async fn game_item_full_chain_to_sqlite() {
         seasons: None,
         provider: "steam".into(),
         provider_id: "620".into(),
+        popularity_score: None,
         source_url: Some("https://store.steampowered.com/app/620/".into()),
     };
     let payload: ItemPayload = serde_json::from_value(serde_json::json!({
