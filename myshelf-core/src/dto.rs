@@ -487,6 +487,8 @@ pub struct CatalogItem {
     pub provider: String,
     #[serde(default)]
     pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popularity_score: Option<f64>,
     #[serde(default)]
     pub source_url: Option<String>,
 }
