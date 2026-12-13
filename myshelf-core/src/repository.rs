@@ -27,12 +27,31 @@ pub fn new_id(prefix: &str) -> String {
     format!("{prefix}_{:016x}", nanos ^ (seq << 32) ^ (pid << 48))
 }
 
-const SELECT_ITEM_COLUMNS: &str = "id, title, original_title, item_type, year, description, cover,
+pub const SELECT_ITEM_COLUMNS: &str =
+    "id, title, original_title, item_type, year, description, cover,
     genres, status, priority, rating, rating_note, runtime, pages, total_chapters,
     total_episodes, seasons, progress, source, external_provider, external_id,
     source_url, tags, added_at, updated_at, completed_at, snoozed_until";
 
+fn row_to_collection(row: &rusqlite::Row) -> rusqlite::Result<Collection> {
+    Ok(Collection {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        description: row.get("description")?,
+        cover: row.get("cover")?,
+        position: row.get("position")?,
+        item_count: row.get("item_count")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
 fn row_to_item(row: &Row) -> rusqlite::Result<MediaItem> {
+    row_to_item_pub(row)
+}
+
+/// Публичная версия row_to_item — используется модулем collections.rs.
+pub fn row_to_item_pub(row: &Row) -> rusqlite::Result<MediaItem> {
     let genres: String = row.get("genres")?;
     let tags: String = row.get("tags")?;
     let progress: Option<String> = row.get("progress")?;
@@ -359,11 +378,12 @@ impl Repository {
     }
 
     /// Мягкое удаление: запись исчезает из выдачи и рекомендаций,
-    /// но история действий остаётся целостной.
+    /// но история действий остаётся целостной. Время удаления пишется в
+    /// deleted_at (миграция 4) — по нему восстанавливают через undo.
     pub fn delete_item(&self, id: &str) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let changed = tx.execute(
-            "UPDATE media_items SET deleted = 1, updated_at = ?2 WHERE id = ?1 AND deleted = 0",
+            "UPDATE media_items SET deleted = 1, deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted = 0",
             params![id, now()],
         )?;
         if changed == 0 {
@@ -653,6 +673,231 @@ impl Repository {
         stats.average_rating = average.map(|v| (v * 10.0).round() / 10.0);
         Ok(stats)
     }
+    /// Список коллекций с количеством записей; sorted by position, then name.
+    pub fn list_collections(&self) -> Result<Vec<Collection>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.name, c.description, c.cover, c.position,
+                    c.created_at, c.updated_at,
+                    (SELECT COUNT(*) FROM collection_items ci
+                     WHERE ci.collection_id = c.id) AS item_count
+             FROM collections c
+             ORDER BY c.position, c.name",
+        )?;
+        let list = stmt
+            .query_map([], row_to_collection)?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(list)
+    }
+
+    /// Одна коллекция со своими записями (в порядке добавления).
+    pub fn get_collection(&self, id: &str) -> Result<CollectionWithItems> {
+        let collection: Collection = self
+            .conn
+            .query_row(
+                "SELECT c.id, c.name, c.description, c.cover, c.position,
+                        c.created_at, c.updated_at,
+                        (SELECT COUNT(*) FROM collection_items ci
+                         WHERE ci.collection_id = c.id) AS item_count
+                 FROM collections c WHERE c.id = ?1",
+                params![id],
+                row_to_collection,
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => MyShelfError::NotFound,
+                other => other.into(),
+            })?;
+        let items = self.collection_items(id)?;
+        Ok(CollectionWithItems { collection, items })
+    }
+
+    fn collection_items(&self, collection_id: &str) -> Result<Vec<crate::dto::MediaItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.title, m.original_title, m.item_type, m.year, m.description, m.cover,
+                    m.genres, m.status, m.priority, m.rating, m.rating_note, m.runtime, m.pages, m.total_chapters,
+                    m.total_episodes, m.seasons, m.progress, m.source, m.external_provider, m.external_id,
+                    m.source_url, m.tags, m.added_at, m.updated_at, m.completed_at, m.snoozed_until FROM media_items m
+             JOIN collection_items ci ON ci.item_id = m.id
+             WHERE ci.collection_id = ?1 AND m.deleted = 0
+             ORDER BY ci.position, ci.added_at",
+        )?;
+        let items = stmt
+            .query_map(params![collection_id], crate::repository::row_to_item_pub)?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(items)
+    }
+
+    /// Создание коллекции; имя уникально (case-insensitive, как у тегов).
+    pub fn create_collection(&self, input: &CollectionInput) -> Result<Collection> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(MyShelfError::Validation(
+                "Название коллекции не может быть пустым".into(),
+            ));
+        }
+        if name.len() > 80 {
+            return Err(MyShelfError::Validation(
+                "Название коллекции длиннее 80 символов".into(),
+            ));
+        }
+        // SQLite LOWER() сворачивает только ASCII; кириллические названия
+        // сравниваются в Rust (как текстовый поиск по библиотеке).
+        let existing: Vec<String> = self
+            .conn
+            .prepare("SELECT name FROM collections")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        if existing
+            .iter()
+            .any(|other| other.to_lowercase() == name.to_lowercase())
+        {
+            return Err(MyShelfError::Validation(format!(
+                "Коллекция «{name}» уже существует"
+            )));
+        }
+        let id = new_id("col");
+        let created = now();
+        let position: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position), 0) + 1 FROM collections",
+            [],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO collections (id, name, description, cover, position, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![id, name, input.description, input.cover, position, created],
+        )?;
+        self.get_collection_row(&id)
+    }
+
+    fn get_collection_row(&self, id: &str) -> Result<Collection> {
+        self.conn
+            .query_row(
+                "SELECT c.id, c.name, c.description, c.cover, c.position,
+                        c.created_at, c.updated_at,
+                        (SELECT COUNT(*) FROM collection_items ci
+                         WHERE ci.collection_id = c.id) AS item_count
+                 FROM collections c WHERE c.id = ?1",
+                params![id],
+                row_to_collection,
+            )
+            .map_err(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => MyShelfError::NotFound,
+                other => other.into(),
+            })
+    }
+
+    /// Переименовать / сменить описание и обложку коллекции.
+    pub fn update_collection(&self, id: &str, input: &CollectionInput) -> Result<()> {
+        let name = input.name.trim();
+        if name.is_empty() {
+            return Err(MyShelfError::Validation(
+                "Название коллекции не может быть пустым".into(),
+            ));
+        }
+        let existing: Vec<String> = self
+            .conn
+            .prepare("SELECT name FROM collections WHERE id != ?1")?
+            .query_map(params![id], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        if existing
+            .iter()
+            .any(|other| other.to_lowercase() == name.to_lowercase())
+        {
+            return Err(MyShelfError::Validation(format!(
+                "Коллекция «{name}» уже существует"
+            )));
+        }
+        let changed = self.conn.execute(
+            "UPDATE collections SET name = ?2, description = ?3, cover = ?4,
+             updated_at = ?5 WHERE id = ?1",
+            params![id, name, input.description, input.cover, now()],
+        )?;
+        if changed == 0 {
+            return Err(MyShelfError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Удалить коллекцию (записи библиотеки не затрагиваются).
+    pub fn delete_collection(&self, id: &str) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM collection_items WHERE collection_id = ?1",
+            params![id],
+        )?;
+        let changed = tx.execute("DELETE FROM collections WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
+    /// Добавить произведение в коллекцию. Дубликат — ошибка валидации.
+    pub fn add_item_to_collection(&self, collection_id: &str, item_id: &str) -> Result<()> {
+        let item_exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM media_items WHERE id = ?1 AND deleted = 0",
+            params![item_id],
+            |r| r.get(0),
+        )?;
+        if item_exists == 0 {
+            return Err(MyShelfError::NotFound);
+        }
+        let exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM collection_items WHERE collection_id = ?1 AND item_id = ?2",
+            params![collection_id, item_id],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            return Err(MyShelfError::Validation(
+                "Произведение уже в коллекции".into(),
+            ));
+        }
+        let position: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position), 0) + 1 FROM collection_items WHERE collection_id = ?1",
+            params![collection_id],
+            |r| r.get(0),
+        )?;
+        let changed = self.conn.execute(
+            "INSERT INTO collection_items (collection_id, item_id, added_at, position)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![collection_id, item_id, now(), position],
+        )?;
+        if changed == 0 {
+            return Err(MyShelfError::NotFound);
+        }
+        self.conn.execute(
+            "UPDATE collections SET updated_at = ?2 WHERE id = ?1",
+            params![collection_id, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Убрать произведение из коллекции.
+    pub fn remove_item_from_collection(&self, collection_id: &str, item_id: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "DELETE FROM collection_items WHERE collection_id = ?1 AND item_id = ?2",
+            params![collection_id, item_id],
+        )?;
+        if changed == 0 {
+            return Err(MyShelfError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Undo удаления записи: мягко удалённая запись возвращается на полку.
+    /// Назначения адвента не восстанавливаются — их строит заново генератор.
+    pub fn restore_item(&self, id: &str) -> Result<crate::dto::MediaItem> {
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE media_items SET deleted = 0, deleted_at = NULL, updated_at = ?2
+             WHERE id = ?1 AND deleted = 1",
+            params![id, now()],
+        )?;
+        if changed == 0 {
+            tx.commit().ok();
+            return Err(MyShelfError::NotFound);
+        }
+        tx.commit()?;
+        self.get_item(id)
+    }
 }
 
 /// Валидированное применение payload поверх существующей записи внутри транзакции.
@@ -939,5 +1184,102 @@ pub mod tests {
         let repo = Repository::open_in_memory().expect("открыть in-memory БД");
         mutator(&repo);
         repo
+    }
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use super::*;
+    use crate::dto::CollectionInput;
+    use crate::test_support::temp_repo;
+
+    fn sample_payload(title: &str) -> ItemPayload {
+        ItemPayload {
+            title: Some(title.into()),
+            item_type: Some("movie".into()),
+            ..Default::default()
+        }
+    }
+
+    fn sample_input(name: &str) -> CollectionInput {
+        CollectionInput {
+            name: name.into(),
+            description: None,
+            cover: None,
+        }
+    }
+
+    #[test]
+    fn collections_crud_roundtrip() {
+        let (repo, _dir) = temp_repo();
+        let item = repo.create_item(&sample_payload("Дюна")).unwrap();
+        let col = repo
+            .create_collection(&sample_input("Зимние вечера"))
+            .unwrap();
+        assert_eq!(col.item_count, 0);
+
+        repo.add_item_to_collection(&col.id, &item.id).unwrap();
+        let with_items = repo.get_collection(&col.id).unwrap();
+        assert_eq!(with_items.collection.item_count, 1);
+        assert_eq!(with_items.items.len(), 1);
+        assert_eq!(with_items.items[0].title, "Дюна");
+
+        // Дубликат отклоняется.
+        assert!(repo.add_item_to_collection(&col.id, &item.id).is_err());
+
+        repo.remove_item_from_collection(&col.id, &item.id).unwrap();
+        assert_eq!(
+            repo.get_collection(&col.id).unwrap().collection.item_count,
+            0
+        );
+
+        assert!(repo.delete_collection(&col.id).unwrap());
+        assert!(repo.get_collection(&col.id).is_err());
+        // Произведение остаётся на полке.
+        assert!(repo.get_item(&item.id).is_ok());
+    }
+
+    #[test]
+    fn collections_reject_duplicate_name_and_empty() {
+        let (repo, _dir) = temp_repo();
+        repo.create_collection(&sample_input("Марафон")).unwrap();
+        assert!(repo.create_collection(&sample_input("мАраФон")).is_err());
+        assert!(repo.create_collection(&sample_input("   ")).is_err());
+    }
+
+    #[test]
+    fn collections_update_and_missing_item() {
+        let (repo, _dir) = temp_repo();
+        let col = repo.create_collection(&sample_input("Классика")).unwrap();
+        repo.update_collection(
+            &col.id,
+            &CollectionInput {
+                name: "Классика 20 века".into(),
+                description: Some("Проверенный список".into()),
+                cover: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(repo.list_collections().unwrap()[0].name, "Классика 20 века");
+
+        // Несуществующее произведение в коллекцию не добавляется.
+        assert!(repo
+            .add_item_to_collection(&col.id, "item_missing")
+            .is_err());
+    }
+
+    #[test]
+    fn restore_deleted_item() {
+        let (repo, _dir) = temp_repo();
+        let item = repo.create_item(&sample_payload("Интерстеллар")).unwrap();
+        repo.delete_item(&item.id).unwrap();
+        assert!(repo.get_item(&item.id).is_err());
+
+        let restored = repo.restore_item(&item.id).unwrap();
+        assert_eq!(restored.title, "Интерстеллар");
+        assert!(repo.get_item(&item.id).is_ok());
+
+        // Повторный restore уже живой записи — NotFound, без ошибок состояния.
+        assert!(repo.restore_item(&item.id).is_err());
     }
 }

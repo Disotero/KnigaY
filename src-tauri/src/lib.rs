@@ -5,8 +5,9 @@
 use myshelf_core::catalog::{self, CatalogConfig};
 use myshelf_core::clock::Clock;
 use myshelf_core::dto::{
-    Bootstrap, CatalogItem, EventCalendar, EventInfo, EventPayload, ImportResult, ItemFilters,
-    ItemPayload, MediaItem, Preferences, RecommendationContext, Stats, TagInfo,
+    Bootstrap, CatalogItem, Collection, CollectionInput, CollectionWithItems, EventCalendar,
+    EventInfo, EventPayload, ImportResult, ItemFilters, ItemPayload, MediaItem, Preferences,
+    RecommendationContext, Stats, TagInfo,
 };
 use myshelf_core::error::{MyShelfError, Result};
 use myshelf_core::repository::Repository;
@@ -65,6 +66,57 @@ fn update_item(state: State<AppState>, id: String, payload: ItemPayload) -> Resu
 #[tauri::command]
 fn delete_item(state: State<AppState>, id: String) -> Result<bool> {
     repo(&state)?.delete_item(&id)
+}
+
+/// Undo удаления: возвращает мягко удалённую запись на полку.
+#[tauri::command]
+fn restore_item(state: State<AppState>, id: String) -> Result<MediaItem> {
+    repo(&state)?.restore_item(&id)
+}
+
+// ---- Коллекции ----
+
+#[tauri::command]
+fn list_collections(state: State<AppState>) -> Result<Vec<Collection>> {
+    repo(&state)?.list_collections()
+}
+
+#[tauri::command]
+fn get_collection(state: State<AppState>, id: String) -> Result<CollectionWithItems> {
+    repo(&state)?.get_collection(&id)
+}
+
+#[tauri::command]
+fn create_collection(state: State<AppState>, payload: CollectionInput) -> Result<Collection> {
+    repo(&state)?.create_collection(&payload)
+}
+
+#[tauri::command]
+fn update_collection(state: State<AppState>, id: String, payload: CollectionInput) -> Result<()> {
+    repo(&state)?.update_collection(&id, &payload)
+}
+
+#[tauri::command]
+fn delete_collection(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.delete_collection(&id)
+}
+
+#[tauri::command]
+fn add_item_to_collection(
+    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+) -> Result<()> {
+    repo(&state)?.add_item_to_collection(&collection_id, &item_id)
+}
+
+#[tauri::command]
+fn remove_item_from_collection(
+    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+) -> Result<()> {
+    repo(&state)?.remove_item_from_collection(&collection_id, &item_id)
 }
 
 #[tauri::command]
@@ -360,6 +412,14 @@ pub fn run() {
             create_item,
             update_item,
             delete_item,
+            restore_item,
+            list_collections,
+            get_collection,
+            create_collection,
+            update_collection,
+            delete_collection,
+            add_item_to_collection,
+            remove_item_from_collection,
             set_item_status,
             rate_item,
             choose_item,

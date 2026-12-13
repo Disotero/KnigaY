@@ -107,15 +107,58 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .catalog-result-card .btn{white-space:nowrap;align-self:center}
 @media(max-width:420px){.catalog-result-card{grid-template-columns:42px minmax(0,1fr)}.catalog-result-card>img{width:42px;height:58px}.catalog-result-card .btn{grid-column:2;justify-self:start}}
 
-/* Automatic catalog search and one-click add cards. */
-.catalog-search-form{display:grid;gap:8px}
-.catalog-search-form .field{margin-bottom:0}
-.catalog-results{display:grid;gap:8px;margin:12px 0;max-height:48vh;overflow:auto}
-.catalog-result-card{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:10px;padding:8px;border:1px solid #383a3e;border-radius:8px;background:#222428;min-width:0}
-.catalog-result-card>img{width:48px;height:66px;object-fit:cover;border-radius:4px;background:#17181a}
-.catalog-result-info{min-width:0;display:grid;gap:4px}
-.catalog-result-info b{font-size:11px;line-height:1.3;overflow-wrap:anywhere}
-.catalog-result-info small{font-size:9px;color:var(--muted);line-height:1.3}
-.catalog-result-info .catalog-source{text-transform:capitalize;opacity:.72}
-.catalog-result-card .btn{white-space:nowrap;align-self:center}
-@media(max-width:420px){.catalog-result-card{grid-template-columns:42px minmax(0,1fr)}.catalog-result-card>img{width:42px;height:58px}.catalog-result-card .btn{grid-column:2;justify-self:start}}
+/* ===== v1.1: живой интерфейс — анимации, коллекции, диалоги ===== */
+
+/* Появление страницы: мягкий сдвиг вверх без пауз. */
+@keyframes pageIn{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+.page-in{animation:pageIn .22s cubic-bezier(.22,1,.36,1) both}
+
+/* Каскад карточек в сетках и горизонтальных рядах. */
+.page-in .library-grid .poster-card,.page-in .horizontal-row .poster-card,.page-in .collection-chip{animation:pageIn .3s cubic-bezier(.22,1,.36,1) both;animation-delay:calc(min(var(--i,0),12) * 24ms)}
+.page-in .library-grid .poster-card:nth-child(1){--i:1}.page-in .library-grid .poster-card:nth-child(2){--i:2}.page-in .library-grid .poster-card:nth-child(3){--i:3}.page-in .library-grid .poster-card:nth-child(4){--i:4}.page-in .library-grid .poster-card:nth-child(5){--i:5}.page-in .library-grid .poster-card:nth-child(6){--i:6}.page-in .library-grid .poster-card:nth-child(7){--i:7}.page-in .library-grid .poster-card:nth-child(8){--i:8}.page-in .library-grid .poster-card:nth-child(9){--i:9}.page-in .library-grid .poster-card:nth-child(10){--i:10}.page-in .library-grid .poster-card:nth-child(11){--i:11}.page-in .library-grid .poster-card:nth-child(12){--i:12}
+.page-in .horizontal-row .poster-card:nth-child(1){--i:1}.page-in .horizontal-row .poster-card:nth-child(2){--i:2}.page-in .horizontal-row .poster-card:nth-child(3){--i:3}.page-in .horizontal-row .poster-card:nth-child(4){--i:4}.page-in .horizontal-row .poster-card:nth-child(5){--i:5}.page-in .horizontal-row .poster-card:nth-child(6){--i:6}.page-in .horizontal-row .poster-card:nth-child(7){--i:7}.page-in .horizontal-row .poster-card:nth-child(8){--i:8}
+.page-in .collection-chip:nth-child(1){--i:1}.page-in .collection-chip:nth-child(2){--i:2}.page-in .collection-chip:nth-child(3){--i:3}.page-in .collection-chip:nth-child(4){--i:4}
+
+/* Скелетон на время загрузки. */
+.loading{display:grid;place-items:center;padding:60px 0;color:var(--muted);font-size:11px}
+.skeleton{border-radius:6px;background:linear-gradient(100deg,#232529 40%,#2c2e33 50%,#232529 60%);background-size:200% 100%;animation:skeleton 1.1s linear infinite}
+@keyframes skeleton{to{background-position:-200% 0}}
+.skeleton-poster{height:143px;width:102px}
+.skeleton-row{height:16px;margin:8px 0}
+
+/* Коллекции: чипы в библиотеке и на полке. */
+.collections-strip{margin:4px 0 18px}
+.collection-chip{flex:0 0 auto;display:flex;flex-direction:column;gap:2px;align-items:flex-start;padding:9px 13px;border:1px solid #3c3a34;border-radius:9px;background:linear-gradient(135deg,#26241f,#1f2124);color:var(--text);text-align:left}
+.collection-chip b{font-size:11px}
+.collection-chip small{color:var(--muted);font-size:9px}
+.collection-chip:hover{border-color:#8e765a}
+.collection-admin-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.collection-admin-info{min-width:0;display:grid;gap:3px}
+.collection-admin-info b{font-size:11.5px}
+.collection-admin-info small{color:var(--muted);font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.collection-pick{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:10px 12px;margin-bottom:6px;border:1px solid #383a3e;border-radius:8px;background:#222428;color:var(--text);text-align:left}
+.collection-pick:hover{border-color:#8e765a}
+.collection-pick b{font-size:11.5px}
+.collection-pick small{color:var(--muted);font-size:9px}
+.chevron{color:var(--muted)}
+
+/* Встроенные диалоги (confirm/prompt) вместо системных окон. */
+.confirm-modal{max-width:300px;padding:16px}
+.confirm-text{margin:0 0 14px;font-size:12px;line-height:1.5;color:var(--text)}
+.dialog-input{width:100%;padding:9px 11px;border:1px solid #383a3e;border-radius:7px;background:#1a1c1e;color:var(--text);font-size:12px}
+
+/* Тост с кнопкой действия (undo). */
+.toast.with-action{display:flex;align-items:center;gap:10px;pointer-events:auto;white-space:normal;max-width:300px}
+.toast-action{border:0;background:none;color:#e8c287;font-weight:700;font-size:10px;text-decoration:underline;text-underline-offset:2px;flex:0 0 auto}
+
+/* Профиль: вторая строка статистики. */
+.stats-second{margin-top:-6px}
+.stat-box small{display:block}
+
+/* prefers-reduced-motion: выключаем всё движение. */
+@media (prefers-reduced-motion: reduce){
+  .page-in{animation:none}
+  .page-in .library-grid .poster-card,.page-in .horizontal-row .poster-card,.page-in .collection-chip{animation:none}
+  .skeleton{animation:none}
+  *{transition-duration:.01ms!important}
+}
