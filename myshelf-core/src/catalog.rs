@@ -832,7 +832,7 @@ async fn steam_search(urls: &CatalogUrls, query: &str) -> Result<Vec<CatalogItem
                     seasons: None,
                     provider: "steam".into(),
                     provider_id: id.clone(),
-            popularity_score: None,
+                    popularity_score: None,
                     source_url: Some(format!("{}/app/{}/", urls.steam_store_base, id)),
                 });
             }
