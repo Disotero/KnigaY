@@ -1101,12 +1101,14 @@ export function errorMessage(err, fallback = "Не удалось выполни
 export function parseCatalogLink(raw) {
   const text = String(raw || "").trim();
   // Домен узнаём и с протоколом, и без него («myanimelist.net/anime/…»).
+  if (/rick-i-morty\.com/i.test(text))
+    return { kind: "rickmorty", id: null, url: text };
   if (
-    !/(themoviedb\.org|myanimelist\.net|imdb\.com|steampowered\.com|openlibrary\.org)/i.test(
-      text,
-    )
+    !/(themoviedb\.org|myanimelist\.net|imdb\.com|steampowered\.com|openlibrary\.org)/i.test(text)
   )
-    return null;
+    return /^(https?:\/\/|www\.)/i.test(text)
+      ? { kind: "unsupported", id: null, url: text }
+      : null;
   let match;
   if ((match = /themoviedb\.org\/(movie|tv)\/(\d+)/i.exec(text)))
     return { kind: "tmdb", id: match[2], url: text };
@@ -1140,6 +1142,21 @@ async function fetchJson(url) {
 
 // Точная карточка по ссылке (только для браузерного preview).
 async function resolveDemoLink(link) {
+  if (link.kind === "rickmorty") {
+    const body = await fetchJson("https://v3-cinemeta.strem.io/catalog/series/top/search=Rick%20and%20Morty.json");
+    const metas = body.metas || [];
+    const meta = metas.find((item) => String(item.name || "").toLowerCase().includes("rick and morty")) || metas[0];
+    if (!meta?.name) throw new Error("Не удалось найти сериал «Рик и Морти» в каталоге");
+    return [{
+      title: meta.name, originalTitle: meta.name, type: "series",
+      year: Number(String(meta.releaseInfo || "").slice(0, 4)) || null,
+      genres: meta.genres || [], description: meta.description || null,
+      cover: meta.poster || null, provider: "cinemeta", providerId: meta.imdb_id || "",
+      sourceUrl: link.url,
+    }];
+  }
+  if (link.kind === "unsupported")
+    throw new Error("Эта ссылка пока не поддерживается. Вставь ссылку IMDb, TMDB, Steam, MyAnimeList или Open Library — либо введи название.");
   if (link.kind === "imdb") {
     // Спрашиваем оба типа: Cinemeta иногда отзывается на ID сериала
     // фантомной карточкой фильма, а на ID фильма — пустым meta.
