@@ -517,7 +517,11 @@ fn split_query_year(query: &str) -> (&str, Option<i64>) {
     };
     if token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(year) = token.parse::<i64>() {
-            if (1888..=2099).contains(&year) && !title.trim().is_empty() {
+            // A release year cannot be far in the future. This also
+            // prevents numeric title suffixes such as "Cyberpunk 2077"
+            // from being stripped as a year.
+            let latest_plausible_year = chrono::Utc::now().year() + 1;
+            if (1888..=latest_plausible_year).contains(&year) && !title.trim().is_empty() {
                 return (title.trim(), Some(year));
             }
         }
