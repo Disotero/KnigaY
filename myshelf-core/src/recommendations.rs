@@ -1,13 +1,16 @@
 //! Прозрачный локальный рекомендательный движок. Без ИИ и внешних сервисов:
 //! каждая рекомендация — это взвешенная сумма факторов с объяснением.
 //!
-//! Стартовые веса (сумма 100):
+//! Стартовые веса (сумма ~100 + настроение):
 //! - совпадение с любимыми жанрами        — до 30
 //! - история оценок и завершений          — до 25
 //! - соответствие свободному времени      — до 20
 //! - предпочитаемый тип контента          — до 10
 //! - пользовательский приоритет            — до 10
-//! - время суток и настроение             — до 5
+//! - время суток                           — до 5
+//! - настроение: +14 за совпадение жанров, −6 за несовпадение
+//!   (заметный фильтр, а не косметика: смена настроения реально
+//!   меняет верх подборки)
 //!
 //! Разнообразие (PROMPT §2): показ подборки фиксируется событием
 //! `recommendation_shown` (список ID), и повторно показанные недавно
@@ -30,6 +33,10 @@ const WEIGHT_TIME_FIT: f64 = 20.0;
 const WEIGHT_FAVORITE_TYPE: f64 = 10.0;
 const WEIGHT_PRIORITY: f64 = 10.0;
 const WEIGHT_CONTEXT: f64 = 5.0;
+// Настроение — отдельный заметный вес, а не +2.5 внутри контекста:
+// прежде смена настроения почти не меняла подборку (жалоба №15).
+const WEIGHT_MOOD: f64 = 14.0;
+const MOOD_MISMATCH_PENALTY: f64 = 6.0;
 
 const PENALTY_RECENT_SKIP: f64 = 22.0;
 const PENALTY_RECENT_SNOOZE: f64 = 28.0;
@@ -440,7 +447,7 @@ fn score_one(
     };
     parts.push(("priority".into(), priority_score));
 
-    // 6. Время суток и настроение: до 5.
+    // 6. Время суток: до 5. Настроение — отдельным весом ниже.
     let mut context_score: f64 = 0.0;
     if let Some(tod) = time_of_day {
         let heavy_evening = matches!(
@@ -453,12 +460,20 @@ fn score_one(
             context_score += 2.5;
         }
     }
+    parts.push(("context".into(), context_score.min(WEIGHT_CONTEXT)));
+
+    // 7. Настроение: +14 за совпадение жанров, −6 за несовпадение.
+    // Максимальный вес жанров — 30, поэтому +14 реально переворачивает
+    // верх списка: «серьёзное» поднимает драмы, «лёгкое» — комедии.
+    let mut mood_score: f64 = 0.0;
     if let Some(mood) = mood.filter(|m| crate::dto::is_valid_mood(m)) {
         if mood_matches(item, mood) {
-            context_score += 2.5;
+            mood_score += WEIGHT_MOOD;
+        } else {
+            mood_score -= MOOD_MISMATCH_PENALTY;
         }
     }
-    parts.push(("context".into(), context_score.min(WEIGHT_CONTEXT)));
+    parts.push(("mood".into(), mood_score));
 
     // Штрафы разнообразия (могут опустить score ниже нуля → запись не показывается).
     if let Some(penalty) = recency_penalty(item, actions, now, relaxed) {
@@ -735,7 +750,17 @@ fn reason_from(
         .find(|(k, _)| k == "time_fit")
         .map(|(_, v)| *v)
         .unwrap_or(0.0);
+    let mood_part = breakdown
+        .iter()
+        .find(|(k, _)| k == "mood")
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0);
 
+    // Настроение заявлено и совпало — это первая причина в объяснении:
+    // пользователь должен видеть, что выбор настроения влияет на подборку.
+    if mood_part >= WEIGHT_MOOD {
+        return "Подобрано под настроение".into();
+    }
     if time_part >= 15.0 && item.runtime.is_some() {
         return "Подходит под выбранное время".into();
     }

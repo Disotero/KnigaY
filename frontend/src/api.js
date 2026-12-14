@@ -373,6 +373,13 @@ const catalogSamples = [
 const DEMO_DEDUP_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 86400000;
 
+// Настроение — заметный фильтр, а не косметика: совпадение жанров с
+// настроением поднимает запись, несовпадение — опускает (жалоба №15:
+// «как бы ни менял серьёзное/захватывающее/необычное — одно и то же
+// показывает»). Зеркало рекомендательных весов recommendations.rs.
+const MOOD_WEIGHT = 14;
+const MOOD_MISMATCH_PENALTY = 6;
+
 function deepCopy(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -911,17 +918,18 @@ function scoreDemoItem(s, item, context, relaxed, nowMs) {
     ],
   };
   const mood = context.mood;
-  if (
-    mood &&
-    moodPatterns[mood] &&
-    (item.genres || []).some((g) =>
+  let moodMatched = false;
+  if (mood && moodPatterns[mood]) {
+    moodMatched = (item.genres || []).some((g) =>
       moodPatterns[mood].some((p) =>
         g.toLocaleLowerCase("ru").includes(p.toLocaleLowerCase("ru")),
       ),
-    )
-  )
-    contextScore += 2.5;
+    );
+  }
   score += Math.min(5, contextScore);
+  if (mood && moodPatterns[mood]) {
+    score += moodMatched ? MOOD_WEIGHT : -MOOD_MISMATCH_PENALTY;
+  }
 
   const skip = latestActionForItem(s, item.id, ["skipped"]);
   const snooze = latestActionForItem(s, item.id, ["snoozed"]);
@@ -958,10 +966,11 @@ function scoreDemoItem(s, item, context, relaxed, nowMs) {
     if (refresh !== null && (refreshForItem !== null || shown !== null))
       score -= decayedPenalty(refresh, nowMs, 3, 18);
   }
-  const reason = reasonFor(item, favorite, time);
+  const reason = reasonFor(item, favorite, time, mood && moodMatched);
   return { score, reason };
 }
-function reasonFor(item, favorite, time) {
+function reasonFor(item, favorite, time, moodMatched) {
+  if (moodMatched) return "Подобрано под настроение";
   const matched = (item.genres || []).filter((g) => favorite.includes(g));
   if (item.runtime && item.runtime <= time)
     return "Подходит под выбранное время";
@@ -1081,6 +1090,171 @@ export function errorMessage(err, fallback = "Не удалось выполни
   if (typeof err === "string") return err;
   if (err.message) return err.message;
   return fallback;
+}
+
+// Разбор вставленной ссылки на произведение (жалоба №6: «нужно
+// возможность вставить ссылку и чтобы понял, что это за произведение»).
+// В Tauri-режиме ссылка уходит в backend целиком: там работают точные
+// запросы по ID (IMDb, Steam, MyAnimeList, TMDB с ключом, Open Library).
+// В браузерном preview карточку достаём сами через публичные API —
+// они разрешают CORS; Steam API из браузера недоступен.
+export function parseCatalogLink(raw) {
+  const text = String(raw || "").trim();
+  // Домен узнаём и с протоколом, и без него («myanimelist.net/anime/…»).
+  if (
+    !/(themoviedb\.org|myanimelist\.net|imdb\.com|steampowered\.com|openlibrary\.org)/i.test(
+      text,
+    )
+  )
+    return null;
+  let match;
+  if ((match = /themoviedb\.org\/(movie|tv)\/(\d+)/i.exec(text)))
+    return { kind: "tmdb", id: match[2], url: text };
+  if ((match = /myanimelist\.net\/(anime|manga)\/(\d+)/i.exec(text)))
+    return { kind: "mal", type: match[1], id: match[2], url: text };
+  if ((match = /imdb\.com\/title\/(tt\d{5,})/i.exec(text)))
+    return { kind: "imdb", id: match[1], url: text };
+  if ((match = /steampowered\.com\/app\/(\d+)/i.exec(text)))
+    return { kind: "steam", id: match[1], url: text };
+  if ((match = /openlibrary\.org\/(works\/OL\d+[A-Z])/i.exec(text)))
+    return { kind: "openlibrary", id: match[1], url: text };
+  return { kind: "unknown", id: null, url: text };
+}
+
+async function fetchJson(url) {
+  // Жёсткий таймаут: недоступный источник не должен подвешивать поиск.
+  const controller = new AbortController();
+  const abortTimer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok)
+      throw new Error(`Источник ответил ошибкой ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(abortTimer);
+  }
+}
+
+// Точная карточка по ссылке (только для браузерного preview).
+async function resolveDemoLink(link) {
+  if (link.kind === "imdb") {
+    // Спрашиваем оба типа: Cinemeta иногда отзывается на ID сериала
+    // фантомной карточкой фильма, а на ID фильма — пустым meta.
+    // Настоящий сериал всегда с непустым списком эпизодов.
+    let movie = null;
+    let series = null;
+    for (const kind of ["movie", "series"]) {
+      try {
+        const body = await fetchJson(
+          `https://v3-cinemeta.strem.io/meta/${kind}/${link.id}.json`,
+        );
+        const meta = body.meta;
+        if (!meta?.name) continue;
+        const item = {
+          title: meta.name,
+          originalTitle: null,
+          type: kind,
+          year: Number(String(meta.year || "").slice(0, 4)) || null,
+          genres: meta.genres || [],
+          runtime: meta.runtime ? Number(meta.runtime) || null : null,
+          description: meta.description || null,
+          cover: meta.poster || null,
+          provider: "cinemeta",
+          providerId: link.id,
+          sourceUrl: `https://www.imdb.com/title/${link.id}/`,
+        };
+        if (kind === "movie") movie = item;
+        else series = { item, episodes: (meta.videos || []).length > 0 };
+      } catch {
+        // пробуем следующий тип
+      }
+    }
+    if (series?.episodes) return [series.item];
+    if (movie) return [movie];
+    if (series) return [series.item];
+    throw new Error(
+      "IMDb не ответил по этой ссылке — проверь её или найди по названию",
+    );
+  }
+  if (link.kind === "mal") {
+    let body;
+    try {
+      body = await fetchJson(
+        `https://api.jikan.moe/v4/${link.type}/${link.id}`,
+      );
+    } catch {
+      throw new Error(
+        "MyAnimeList не ответил по этой ссылке — проверь её или найди по названию",
+      );
+    }
+    const data = body.data;
+    if (!data?.title) throw new Error("MyAnimeList не знает эту ссылку");
+    const runtimeMatch = /\d+/.exec(data.duration || "");
+    return [
+      {
+        title: data.title,
+        originalTitle: data.title_japanese || null,
+        type: link.type,
+        year: data.year || null,
+        genres: (data.genres || []).map((g) => g.name).slice(0, 4),
+        runtime: runtimeMatch ? Number(runtimeMatch[0]) : null,
+        totalEpisodes: data.episodes || null,
+        totalChapters: data.chapters || null,
+        seasons: data.seasons || null,
+        description: data.synopsis || null,
+        cover:
+          data.images?.jpg?.large_image_url ||
+          data.images?.jpg?.image_url ||
+          null,
+        provider: "jikan",
+        providerId: String(link.id),
+        sourceUrl: link.url,
+      },
+    ];
+  }
+  if (link.kind === "openlibrary") {
+    let body;
+    try {
+      body = await fetchJson(`https://openlibrary.org/${link.id}.json`);
+    } catch {
+      throw new Error(
+        "Open Library не ответил по этой ссылке — проверь её или найди по названию",
+      );
+    }
+    if (!body?.title) throw new Error("Open Library не знает эту ссылку");
+    const coverId = Array.isArray(body.covers) ? body.covers[0] : null;
+    return [
+      {
+        title: body.title,
+        originalTitle: null,
+        type: "book",
+        year: body.first_publish_date
+          ? Number(body.first_publish_date.slice(0, 4)) || null
+          : null,
+        genres: [],
+        description:
+          typeof body.description === "string" ? body.description : null,
+        cover: coverId
+          ? `https://covers.openlibrary.org/b/id/${coverId}-L.jpg`
+          : null,
+        provider: "openlibrary",
+        providerId: link.id,
+        sourceUrl: link.url,
+      },
+    ];
+  }
+  if (link.kind === "steam")
+    throw new Error(
+      "Ссылки Steam открываются в приложении KnigaY — браузерный preview к API Steam доступа не имеет. Вставь ссылку в окне приложения.",
+    );
+  if (link.kind === "tmdb")
+    throw new Error(
+      "TMDB отдаёт карточку по ID только с API-ключом. Скопируй IMDb-ссылку этого произведения или найди его по названию.",
+    );
+  throw new Error("Ссылку не удалось распознать — поищи по названию");
 }
 
 function eventPayloadFromInput(event) {
@@ -1364,13 +1538,18 @@ export const api = {
         itemType: type,
         requestId,
       });
-    const q = String(query).trim().toLocaleLowerCase("ru");
+    const q = String(query).trim();
+    // Вставленная ссылка: точная карточка вместо текстового поиска.
+    const link = parseCatalogLink(q);
+    if (link) return resolveDemoLink(link);
     if (!q) throw new Error("Пустой поисковый запрос");
     return catalogSamples
       .filter(
         (x) =>
           (type === "all" || x.type === type) &&
-          (x.title + " " + x.originalTitle).toLocaleLowerCase("ru").includes(q),
+          (x.title + " " + x.originalTitle)
+            .toLocaleLowerCase("ru")
+            .includes(q.toLocaleLowerCase("ru")),
       )
       .map((x) => deepCopy(x));
   },
