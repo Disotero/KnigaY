@@ -215,7 +215,11 @@ where
             "Эта ссылка пока не поддерживается. Используй IMDb, TMDB, Steam, MyAnimeList или Open Library — либо введи название произведения.".into(),
         ));
     }
-    let query = if rick_link { "Рик и Морти" } else { input };
+    let query = if rick_link {
+        "Рик и Морти"
+    } else {
+        input
+    };
     let requested = if rick_link {
         Some("series")
     } else {
