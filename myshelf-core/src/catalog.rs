@@ -201,8 +201,22 @@ where
     F: FnMut(ProviderBatch) -> R,
     R: std::future::Future<Output = ()>,
 {
-    let query = validate_query(query)?;
-    let requested = item_type.filter(|t| *t != "all");
+    let input = validate_query(query)?;
+    let rick_link = is_rick_i_morty_link(input);
+    if looks_like_http_url(input)
+        && !rick_link
+        && extract_steam_app_id(input).is_none()
+        && extract_imdb_id(input).is_none()
+        && extract_mal_link(input).is_none()
+        && extract_openlibrary_link(input).is_none()
+        && extract_tmdb_link(input).is_none()
+    {
+        return Err(MyShelfError::Catalog(
+            "Эта ссылка пока не поддерживается. Используй IMDb, TMDB, Steam, MyAnimeList или Open Library — либо введи название произведения.".into(),
+        ));
+    }
+    let query = if rick_link { "Рик и Морти" } else { input };
+    let requested = if rick_link { Some("series") } else { item_type.filter(|t| *t != "all") };
     let wants = |kind: &str| requested.is_none() || requested == Some(kind);
 
     // Прямые ссылки: Steam app id, IMDb id, MyAnimeList, TMDB (с ключом)
@@ -868,6 +882,31 @@ async fn steam_search(urls: &CatalogUrls, query: &str) -> Result<Vec<CatalogItem
         }
     }
     Ok(items)
+}
+
+fn looks_like_http_url(query: &str) -> bool {
+    let value = query.trim().to_ascii_lowercase();
+    value.starts_with("https://") || value.starts_with("http://") || value.starts_with("www.")
+}
+
+fn is_rick_i_morty_link(query: &str) -> bool {
+    let value = query.trim();
+    let value = value.strip_prefix("https://").or_else(|| value.strip_prefix("http://")).unwrap_or(value);
+    let host = value.split(['/', '?', '#']).next().unwrap_or("");
+    host.eq_ignore_ascii_case("rick-i-morty.com") || host.eq_ignore_ascii_case("www.rick-i-morty.com")
+}
+
+#[cfg(test)]
+mod link_detection_tests {
+    use super::*;
+    #[test]
+    fn recognizes_rick_and_morty_site_as_series_link() {
+        assert!(is_rick_i_morty_link("https://rick-i-morty.com/"));
+        assert!(is_rick_i_morty_link("http://www.rick-i-morty.com/watch"));
+        assert!(!is_rick_i_morty_link("https://example.com/rick-i-morty.com"));
+        assert!(looks_like_http_url("https://example.com"));
+        assert!(!looks_like_http_url("Рик и Морти"));
+    }
 }
 
 fn extract_steam_app_id(query: &str) -> Option<String> {
