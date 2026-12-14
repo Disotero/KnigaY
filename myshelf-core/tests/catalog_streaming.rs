@@ -156,6 +156,20 @@ fn jikan_anime_payload() -> serde_json::Value {
     })
 }
 
+fn jikan_anime_item_payload() -> serde_json::Value {
+    serde_json::json!({
+        "data": {
+            "mal_id": 16498,
+            "title": "Атака титанов",
+            "title_japanese": "進撃の巨人",
+            "year": 2013,
+            "episodes": 25,
+            "images": {"jpg": {"large_image_url": "http://127.0.0.1:1/a.jpg"}},
+            "url": "https://myanimelist.net/anime/16498"
+        }
+    })
+}
+
 #[tokio::test]
 async fn slow_provider_does_not_block_fast_ones() {
     // Cinemeta «спит» 600 мс, Jikan отвечает мгновенно. Партия Jikan
@@ -255,6 +269,89 @@ async fn single_provider_failure_keeps_other_results() {
         }
         Err(e) => panic!("сбой одного источника не должен ронять поиск: {e}"),
     }
+}
+
+#[tokio::test]
+async fn direct_mal_link_returns_exact_card_from_jikan() {
+    // Ссылка MyAnimeList резолвится прямым запросом /anime/{id}/full,
+    // без текстового поиска. Тест ловит перепутанный порядок сегментов
+    // URL и потерю типа ссылки.
+    let server = MockServer::start(vec![MockRoute {
+        path_prefix: "/jikan/anime/16498/full".into(),
+        status: "200 OK",
+        content_type: "application/json",
+        body: json_body(jikan_anime_item_payload()),
+        delay_ms: 0,
+    }])
+    .await;
+    let config = CatalogConfig {
+        tmdb_key: None,
+        urls: server.urls(),
+        cover_cache_dir: None,
+    };
+    let results = search_catalog_remote(
+        &config,
+        "https://myanimelist.net/anime/16498",
+        None,
+        |_| async {},
+    )
+    .await
+    .expect("ссылка MyAnimeList должна резолвиться");
+
+    assert_eq!(results.len(), 1, "точная ссылка даёт одну карточку");
+    assert_eq!(results[0].title, "Атака титанов");
+    assert_eq!(results[0].item_type, "anime");
+    assert_eq!(results[0].provider, "jikan");
+    assert_eq!(results[0].provider_id, "16498");
+}
+
+#[tokio::test]
+async fn direct_tmdb_link_prefers_type_from_url() {
+    // У movie и tv на TMDB общие числовые ID-пространства: /tv/1399 обязан
+    // открыть сериал, даже если фильм с тем же ID существует.
+    let server = MockServer::start(vec![
+        MockRoute {
+            path_prefix: "/tmdb/movie/1399".into(),
+            status: "200 OK",
+            content_type: "application/json",
+            body: json_body(serde_json::json!({
+                "id": 1399,
+                "title": "Чужой фильм",
+                "release_date": "2000-01-01"
+            })),
+            delay_ms: 0,
+        },
+        MockRoute {
+            path_prefix: "/tmdb/tv/1399".into(),
+            status: "200 OK",
+            content_type: "application/json",
+            body: json_body(serde_json::json!({
+                "id": 1399,
+                "name": "Игра престолов",
+                "first_air_date": "2011-04-17",
+                "number_of_seasons": 8
+            })),
+            delay_ms: 0,
+        },
+    ])
+    .await;
+    let config = CatalogConfig {
+        tmdb_key: Some("test-key".into()),
+        urls: server.urls(),
+        cover_cache_dir: None,
+    };
+    let results = search_catalog_remote(
+        &config,
+        "https://www.themoviedb.org/tv/1399",
+        None,
+        |_| async {},
+    )
+    .await
+    .expect("ссылка TMDB должна резолвиться");
+
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, "Игра престолов");
+    assert_eq!(results[0].item_type, "series");
 }
 
 #[tokio::test]

@@ -9,6 +9,23 @@ const TYPE_LABELS = {
   video: "Видео",
   game: "Игра",
 };
+// Человекочитаемые подписи источников каталога: в выдаче не должны
+// мелькать разные «сырые» надписи вроде jikan/openlibrary вперемешку
+// с русскими названиями (жалоба №5 — «какие-то разные надписи»).
+const PROVIDER_LABELS = {
+  tmdb: "Кино · TMDB",
+  cinemeta: "Кино · Cinemeta",
+  jikan: "Аниме и манга · MyAnimeList",
+  openlibrary: "Книги · Open Library",
+  steam: "Игры · Steam",
+  demo: "Демо-каталог",
+};
+function providerLabel(provider) {
+  const key = String(provider || "")
+    .trim()
+    .toLowerCase();
+  return PROVIDER_LABELS[key] || "Каталог";
+}
 const STATUS_LABELS = {
   want: "Хочу",
   in_progress: "Смотрю / читаю",
@@ -38,6 +55,9 @@ const state = {
   modalTab: "manual",
   catalogResults: [],
   catalogQuery: "",
+  // Тип поиска в окне добавления (чипы «Фильмы/Сериалы/…»): «все»
+  // размывает выдачу, конкретный тип сужает её до нужного источника.
+  catalogType: "all",
   catalogSearchTimer: null,
   catalogSearchSequence: 0,
   catalogSearchError: "",
@@ -643,6 +663,10 @@ function openModal(html) {
   state.modal = "open";
 }
 function closeModal() {
+  // Открытая карточка с полем прогресса могла остаться с несохраненным
+  // вводом — сливаем его до очистки состояния (автосохранение без кнопки).
+  progressAutoSave.flush();
+  progressAutoSave.saved = null;
   if (state.catalogSearchTimer) clearTimeout(state.catalogSearchTimer);
   state.catalogSearchTimer = null;
   state.catalogSearchSequence += 1;
@@ -662,6 +686,7 @@ function openAdd(prefill = null) {
   state.catalogSearchSequence += 1;
   state.catalogResults = [];
   state.catalogQuery = "";
+  state.catalogType = "all";
   state.catalogSearchError = "";
   state.catalogSearchLoading = false;
   state.catalogProvidersDone = [];
@@ -671,24 +696,34 @@ function catalogResultsMarkup() {
   const results = state.catalogResults || [];
   if (results.length) {
     return results
-      .map(
-        (x, i) =>
+      .map((x, i) => {
+        // Оригинальное название рядом с русским: выдача разных
+        // источников смешивает языки — дублирующая строка помогает
+        // узнать нужное произведение (жалоба №5).
+        const original =
+          x.originalTitle && x.originalTitle !== x.title
+            ? `<small class="catalog-original">${esc(x.originalTitle)}</small>`
+            : "";
+        return (
           '<article class="catalog-result-card">' +
           coverPreview(x, "catalog-cover") +
           '<div class="catalog-result-info"><b>' +
           esc(x.title) +
-          "</b><small>" +
+          "</b>" +
+          original +
+          "<small>" +
           esc(
             [typeLabel(x.type), x.year, (x.genres || []).slice(0, 2).join(", ")]
               .filter(Boolean)
               .join(" · "),
           ) +
           '</small><small class="catalog-source">' +
-          esc(x.provider || "Каталог") +
-          '</small></div><button class="btn btn-primary btn-small" data-action="catalog-add" data-index="' +
+          esc(providerLabel(x.provider)) +
+          '</small></div><button type="button" class="btn btn-primary btn-small" data-action="catalog-add" data-index="' +
           i +
-          '">Добавить</button></article>',
-      )
+          '">Добавить</button></article>'
+        );
+      })
       .join("");
   }
   if (state.catalogSearchLoading)
@@ -701,13 +736,59 @@ function catalogResultsMarkup() {
     );
   }
   if (state.catalogQuery.trim().length >= 2) {
-    return '<div class="catalog-status">Ничего не найдено. Попробуй другое название.</div>';
+    return '<div class="catalog-status">Ничего не найдено. Попробуй другое название — или добавь вручную, книга/тайтл может просто не быть в каталоге.</div>';
   }
-  return '<div class="catalog-status">Начни вводить название — KnigaY сама поищет фильм, сериал, аниме, мангу, книгу или игру.</div>';
+  return '<div class="catalog-status">Начни вводить название — KnigaY сама поищет фильм, сериал, аниме, мангу, книгу или игру. Можно вставить ссылку IMDb, Steam, MyAnimeList или Open Library.</div>';
+}
+// Релевантность выдачи: точное совпадение → совпадение с начала
+// названия → все слова запроса в названии → хотя бы одно слово →
+// остальное. Партии источников приходят по мере готовности, и без
+// сортировки «мусор» первого ответившего висит сверху (жалоба №4:
+// «при поиске ведьмак 3 мне выдаёт вообще не ведьмак 3»). Зеркало
+// sort_catalog_results из Rust, уточнённое пословным рангом.
+function catalogTitleRank(item, normalizedQuery) {
+  const title = String(item.title || "")
+    .trim()
+    .toLocaleLowerCase("ru");
+  const original = String(item.originalTitle || item.original_title || "")
+    .trim()
+    .toLocaleLowerCase("ru");
+  if (!title) return 4;
+  if (title === normalizedQuery || (original && original === normalizedQuery))
+    return 0;
+  if (
+    title.startsWith(normalizedQuery) ||
+    (original && original.startsWith(normalizedQuery))
+  )
+    return 1;
+  const words = normalizedQuery
+    .split(/\s+/)
+    .filter((w) => w.replace(/\W/g, "").length >= 3);
+  const haystack = title + " " + original;
+  if (!words.length) return 4;
+  const hits = words.filter((w) => haystack.includes(w)).length;
+  if (hits === words.length) return 2;
+  if (hits > 0) return 3;
+  return 4;
+}
+function sortCatalogResultsForDisplay(results, query) {
+  const normalized = String(query || "")
+    .trim()
+    .toLocaleLowerCase("ru");
+  if (!normalized) return [...(results || [])];
+  return [...(results || [])].sort(
+    (a, b) => catalogTitleRank(a, normalized) - catalogTitleRank(b, normalized),
+  );
 }
 function updateCatalogResults() {
   const target = modalRoot.querySelector(".catalog-results");
-  if (target) target.innerHTML = catalogResultsMarkup();
+  if (target) {
+    state.catalogResults = sortCatalogResultsForDisplay(
+      state.catalogResults,
+      state.catalogQuery,
+    );
+    target.innerHTML = catalogResultsMarkup();
+  }
 }
 function renderAddModal() {
   const d = state.draft || {};
@@ -730,7 +811,11 @@ function renderAddModal() {
       .join("") +
     '</select></div><div class="field"><label>Год</label><input name="year" type="number" min="1800" max="2100" value="' +
     esc(d.year || "") +
-    '"></div><div class="field"><label>Продолжительность, мин.</label><input name="runtime" type="number" min="1" value="' +
+    '"></div><div class="field" data-season-field style="' +
+    (["series", "anime"].includes(d.type || "movie") ? "" : "display:none") +
+    '"><label>Сезон</label><input name="season" type="number" min="1" step="1" value="' +
+    esc(d.season || d.progress?.season || "") +
+    '" placeholder="Например: 3"></div><div class="field"><label>Продолжительность, мин.</label><input name="runtime" type="number" min="1" value="' +
     esc(d.runtime || "") +
     '"></div><div class="field"><label>Страниц / глав</label><input name="length" type="number" min="1" value="' +
     esc(d.pages || d.totalChapters || "") +
@@ -766,15 +851,43 @@ function renderAddModal() {
     '</select></div></div><div class="form-actions"><button type="button" class="btn" data-action="back-catalog">Назад к поиску</button><button class="btn btn-primary" type="submit">' +
     (d.id ? "Сохранить" : "Добавить") +
     "</button></div></form>";
+  const catalogTypes = [
+    ["all", "Всё"],
+    ["movie", "Фильмы"],
+    ["series", "Сериалы"],
+    ["anime", "Аниме"],
+    ["manga", "Манга"],
+    ["book", "Книги"],
+    ["game", "Игры"],
+  ];
+  const typeChips =
+    '<div class="filter-line catalog-type-row">' +
+    catalogTypes
+      .map(
+        ([v, l]) =>
+          '<button type="button" class="select-filter ' +
+          (state.catalogType === v ? "active" : "") +
+          '" data-action="catalog-type" data-value="' +
+          v +
+          '">' +
+          l +
+          "</button>",
+      )
+      .join("") +
+    "</div>";
   const catalog =
-    '<div class="catalog-search-form"><div class="field"><label for="catalog-query">Название</label><input id="catalog-query" name="query" value="' +
+    '<form id="catalog-search-form"><div class="catalog-search-form"><div class="field"><label for="catalog-query">Название или ссылка</label><input id="catalog-query" name="query" value="' +
     esc(state.catalogQuery) +
-    '" placeholder="Начни вводить название…" autocomplete="off" autofocus></div></div><div class="catalog-results">' +
+    '" placeholder="Название или ссылка IMDb / Steam / MyAnimeList…" autocomplete="off" autofocus></div>' +
+    typeChips +
+    '</div><div class="catalog-results">' +
     resultCards +
-    '</div><div class="form-actions"><button class="btn" data-action="manual-add">Добавить вручную</button></div>';
+    '</div><div class="form-actions"><button type="button" class="btn" data-action="manual-add">Добавить вручную</button></div></form>';
   openModal(
     '<div class="modal-head"><h2>' +
-      (d.id ? "Изменить произведение" : "Добавить в KnigaY") +
+      // В заголовке не повторяем имя приложения: «добавить в KnigaY»
+      // в окне самого KnigaY — лишние слова (жалоба №3).
+      (d.id ? "Изменить произведение" : "Добавить произведение") +
       '</h2><button class="close-btn" data-action="close-modal"></button></div>' +
       (state.modalTab === "manual" ? manual : catalog),
   );
@@ -825,6 +938,12 @@ async function handleClick(e) {
     if (action === "retry") {
       await init();
     } else if (action === "home-tab") {
+      // Клик по уже активной вкладке не должен перерисовывать экран:
+      // повторная анимация страницы выглядит как «скачок» (жалоба №1).
+      if (state.page === "home") {
+        setNav();
+        return;
+      }
       state.page = "home";
       await render();
     } else if (action === "go-library") {
@@ -889,7 +1008,34 @@ async function handleClick(e) {
     } else if (action === "catalog-search") {
       await catalogSearch();
     } else if (action === "catalog-add") {
+      const found = state.catalogResults[Number(button.dataset.index)];
+      if (!found) return;
+      // Сериалы и аниме открывают форму с полем «Сезон»: пользователь может
+      // сразу указать, с какого сезона начинает смотреть (жалоба №8/№9 —
+      // «хочу добавить 3 сезон и чтобы он сразу был 3»), а не добавлять
+      // абстрактное произведение и потом дорабатывать прогресс.
+      if (["series", "anime"].includes(found.type)) {
+        state.draft = {
+          ...found,
+          status: "want",
+          priority: 2,
+          _fromCatalog: true,
+        };
+        state.modalTab = "manual";
+        renderAddModal();
+        return;
+      }
       await addCatalogResult(button.dataset.index);
+    } else if (action === "catalog-type") {
+      // Чипы типа в поиске добавления: сужают выдачу нужному источнику —
+      // «отдельный фильм» становится выбираемым, а не тонет в общем
+      // списке (жалоба №11).
+      state.catalogType = button.dataset.value;
+      state.catalogResults = [];
+      state.catalogSearchError = "";
+      renderAddModal();
+      const query = state.catalogQuery.trim();
+      if (query.length >= 2) void catalogSearch(query);
     } else if (action === "manual-add") {
       state.modalTab = "manual";
       state.draft = null;
@@ -1172,7 +1318,11 @@ async function catalogSearch(queryOverride = null) {
   updateCatalogResults();
 
   try {
-    const results = await api.searchCatalog(query, "all", requestId);
+    const results = await api.searchCatalog(
+      query,
+      state.catalogType || "all",
+      requestId,
+    );
     if (
       sequence !== state.catalogSearchSequence ||
       query !== state.catalogQuery.trim()
@@ -1279,7 +1429,7 @@ async function addCatalogResult(index) {
     state.libraryStatus = "all";
     state.query = "";
     await render();
-    notify("Добавлено в KnigaY");
+    notify("Добавлено в библиотеку");
   } catch (err) {
     notify(errorMessage(err, "Не удалось добавить произведение"));
   }
@@ -1364,6 +1514,17 @@ async function handleSubmit(e) {
   else if (payload.type === "manga") payload.totalChapters = length;
   else if (["series", "anime"].includes(payload.type))
     payload.totalEpisodes = length;
+  // Указанный сезон сразу попадает в прогресс: добавил 3 сезон —
+  // приложение начинает отсчёт с него, без дожимания кнопок после
+  // добавления (жалоба №8/№9).
+  if (["series", "anime"].includes(payload.type) && d.season) {
+    const season = Math.max(1, Number(d.season) || 1);
+    payload.progress = {
+      ...(state.draft?.progress || {}),
+      season,
+      episode: state.draft?.progress?.episode || 1,
+    };
+  }
   try {
     if (state.draft?.id) {
       await api.updateItem(state.draft.id, payload);
@@ -1397,6 +1558,8 @@ async function handleSubmit(e) {
         tags: payload.tags,
         genres: payload.genres,
         description: payload.description,
+        // Сезон из формы уходит в прогресс вместе с метаданными каталога.
+        progress: payload.progress || null,
       });
     } else await api.createItem(payload);
     closeModal();
@@ -1453,6 +1616,19 @@ async function handleChange(e) {
     await refresh();
     renderProfile();
     notify("Настройка сохранена");
+  } else if (
+    // Смена типа в форме добавления показывает/прячет поле «Сезон» —
+    // оно нужно только сериалам и аниме.
+    e.target.closest?.("#item-form") &&
+    e.target.name === "type" &&
+    e.target.tagName === "SELECT"
+  ) {
+    const form = e.target.closest("#item-form");
+    const seasonField = form?.querySelector("[data-season-field]");
+    if (seasonField)
+      seasonField.style.display = ["series", "anime"].includes(e.target.value)
+        ? ""
+        : "none";
   } else if (e.target.id === "backup-file" && e.target.files?.[0]) {
     try {
       await api.importBackup(e.target.files[0]);
@@ -1471,6 +1647,14 @@ modalRoot.addEventListener("click", handleClick);
 bottomNav.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-page]");
   if (!b) return;
+  // Тап по активной вкладке не перерисовывает страницу: она уже
+  // перед глазами, а повторный page-in анимируется как прыжок
+  // (жалоба №1: «жмёшь одну и ту же кнопку — она скачет»).
+  // Выход из коллекции при этом работает: collectionPage отличается.
+  if (state.page === b.dataset.page && !state.collectionPage) {
+    setNav();
+    return;
+  }
   state.page = b.dataset.page;
   await render();
 });
@@ -1483,60 +1667,116 @@ modalRoot.addEventListener("input", handleInput);
 view.addEventListener("change", handleChange);
 modalRoot.addEventListener("change", handleChange);
 
-// Persist progress controls from a detail sheet — one transactional command
-// (update_progress): прогресс + событие progress_updated атомарно в SQLite.
-modalRoot.addEventListener("click", async (e) => {
-  const actionButton = e.target.closest('[data-action="save-progress"]');
-  if (!actionButton) return;
-  const item = state.selectedItem;
-  if (!item) return;
-  const progress = { ...(item.progress || {}) };
-  if (["series", "anime"].includes(item.type)) {
-    progress.season = Number(
-      document.getElementById("progress-season")?.value || 1,
+// Прогресс в карточке произведения сохраняется сам — по мере ввода и при
+// закрытии окна. Кнопка «Сохранить прогресс» убрана: «я ввёл 4 и закрыл,
+// этого достаточно» (жалоба №10). Каждое сохранение — та же одна
+// транзакционная команда update_progress: прогресс + событие
+// progress_updated атомарно пишутся вместе.
+const progressAutoSave = {
+  timer: null,
+  saved: null,
+  inputIds:
+    "#progress-season,#progress-episode,#progress-chapter,#progress-page,#progress-percent",
+  collect() {
+    const item = state.selectedItem;
+    if (!item) return null;
+    const progress = { ...(item.progress || {}) };
+    if (["series", "anime"].includes(item.type)) {
+      progress.season = Math.max(
+        1,
+        Number(document.getElementById("progress-season")?.value || 0) ||
+          progress.season ||
+          1,
+      );
+      progress.episode = Math.max(
+        1,
+        Number(document.getElementById("progress-episode")?.value || 0) ||
+          progress.episode ||
+          1,
+      );
+    } else if (item.type === "manga") {
+      progress.chapter = Math.max(
+        0,
+        Number(document.getElementById("progress-chapter")?.value || 0) ||
+          progress.chapter ||
+          0,
+      );
+    } else if (item.type === "book") {
+      progress.page = Math.max(
+        0,
+        Number(document.getElementById("progress-page")?.value || 0) ||
+          progress.page ||
+          0,
+      );
+      progress.percent = Math.min(
+        100,
+        Math.max(
+          0,
+          Number(document.getElementById("progress-percent")?.value || 0) ||
+            progress.percent ||
+            0,
+        ),
+      );
+    } else {
+      return null;
+    }
+    return progress;
+  },
+  isDirty(progress) {
+    return (
+      JSON.stringify(progress) !==
+      JSON.stringify(this.saved || state.selectedItem?.progress || null)
     );
-    progress.episode = Number(
-      document.getElementById("progress-episode")?.value || 1,
-    );
-  } else if (item.type === "manga")
-    progress.chapter = Number(
-      document.getElementById("progress-chapter")?.value || 0,
-    );
-  else if (item.type === "book") {
-    progress.page = Number(
-      document.getElementById("progress-page")?.value || 0,
-    );
-    progress.percent = Number(
-      document.getElementById("progress-percent")?.value || 0,
-    );
-  }
-  try {
-    await api.updateProgress(item.id, progress);
-    await refresh();
-    openDetail(getItem(item.id));
-    notify("Прогресс сохранён");
-  } catch (err) {
-    notify(errorMessage(err, "Ошибка сохранения прогресса"));
-  }
-});
-
-// Add progress save button dynamically for media with a progress model.
-const detailObserver = new MutationObserver(() => {
-  const modal = modalRoot.querySelector(".modal");
-  if (!modal || modal.querySelector('[data-action="save-progress"]')) return;
-  if (
-    modal.querySelector("#progress-season,#progress-chapter,#progress-page")
-  ) {
-    const btn = document.createElement("button");
-    btn.className = "btn btn-small";
-    btn.dataset.action = "save-progress";
-    btn.textContent = "Сохранить прогресс";
-    btn.style.marginTop = "4px";
-    const detailActions = modal.querySelector(".detail-actions");
-    detailActions?.after(btn);
-  }
-});
-detailObserver.observe(modalRoot, { childList: true, subtree: true });
+  },
+  schedule() {
+    if (this.timer) clearTimeout(this.timer);
+    // Пауза в полсекунды: набрал число — само сохранилось, без кнопок.
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.save("Прогресс сохранён");
+    }, 500);
+  },
+  // Мгновенный слив отложенного сохранения (например, при закрытии окна).
+  flush() {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    const item = state.selectedItem;
+    const progress = this.collect();
+    if (!item || !progress || !this.isDirty(progress)) return;
+    this.saved = progress;
+    api
+      .updateProgress(item.id, progress)
+      .then(() => refresh())
+      .catch((err) => {
+        console.warn("Не удалось сохранить прогресс при закрытии", err);
+      });
+  },
+  async save(toastText) {
+    const item = state.selectedItem;
+    const progress = this.collect();
+    if (!item || !progress || !this.isDirty(progress)) return;
+    this.saved = progress;
+    try {
+      await api.updateProgress(item.id, progress);
+      // Обновляем состояние без перерисовки модалки: ввод не должен
+      // «отскакивать» и терять фокус.
+      await refresh();
+      state.selectedItem = getItem(item.id) || state.selectedItem;
+      if (toastText) notify(toastText);
+    } catch (err) {
+      notify(errorMessage(err, "Ошибка сохранения прогресса"));
+    }
+  },
+};
+for (const eventType of ["input", "change"]) {
+  modalRoot.addEventListener(eventType, (e) => {
+    if (e.target.matches?.(progressAutoSave.inputIds)) {
+      progressAutoSave.schedule();
+    }
+  });
+}
 
 function canRefetchCover(item) {
   // Перезапрос обложки возможен только с внешним ID провайдера

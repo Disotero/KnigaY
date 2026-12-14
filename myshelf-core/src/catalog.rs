@@ -205,7 +205,10 @@ where
     let requested = item_type.filter(|t| *t != "all");
     let wants = |kind: &str| requested.is_none() || requested == Some(kind);
 
-    // Прямые ссылки: Steam app id и IMDb id — точный поиск без паука.
+    // Прямые ссылки: Steam app id, IMDb id, MyAnimeList, TMDB (с ключом)
+    // и Open Library — точная карточка вместо текстового поиска
+    // (жалоба №6: «нужно возможность вставить ссылку и чтобы понял,
+    // что это за произведение»).
     if let Some(id) = extract_steam_app_id(query) {
         let item = steam_item_by_id(&config.urls, &id).await?;
         return Ok(vec![item]);
@@ -214,6 +217,23 @@ where
         if let Ok(item) = cinemeta_item_by_imdb(&config.urls, &id).await {
             return Ok(vec![item]);
         }
+    }
+    if let Some((kind, id)) = extract_mal_link(query) {
+        let item = jikan_item_by_id(&config.urls, &id, Some(&kind)).await?;
+        return Ok(vec![item]);
+    }
+    if let Some(id) = extract_openlibrary_link(query) {
+        let item = openlibrary_item_by_id(&config.urls, &id).await?;
+        return Ok(vec![item]);
+    }
+    if let Some((kind, id)) = extract_tmdb_link(query) {
+        let Some(api_key) = config.tmdb_key.clone() else {
+            return Err(MyShelfError::Catalog(
+                "TMDB отдаёт карточку по ссылке только с API-ключом. Скопируй ссылку IMDb или найди произведение по названию.".into(),
+            ));
+        };
+        let item = tmdb_item_by_id(&config.urls, &id, &api_key, Some(&kind)).await?;
+        return Ok(vec![item]);
     }
 
     // Каждая задача — независимый запрос к источнику. JoinSet выдаёт
@@ -876,8 +896,68 @@ fn extract_imdb_id(query: &str) -> Option<String> {
     }
 }
 
+/// Ссылка MyAnimeList: myanimelist.net/anime/16498 или /manga/2.
+/// Карточка достаётся по mal_id через Jikan — без текстового поиска.
+/// Тип из адреса сохраняется: у аниме и манги отдельные пространства ID,
+/// и без него ссылка на мангу могла бы открыть аниме с тем же номером.
+fn extract_mal_link(query: &str) -> Option<(String, String)> {
+    for kind in ["anime", "manga"] {
+        let marker = format!("/{kind}/");
+        if let Some(pos) = query.find(&marker) {
+            let digits: String = query[pos + marker.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                return Some((kind.to_string(), digits));
+            }
+        }
+    }
+    None
+}
+
+/// Ссылка TMDB: themoviedb.org/movie/438631 или /tv/1399.
+/// Карточка достаётся по ID, но только при наличии API-ключа. Тип из
+/// адреса сохраняется: movie и tv — разные пространства ID.
+fn extract_tmdb_link(query: &str) -> Option<(String, String)> {
+    for kind in ["movie", "tv"] {
+        let marker = format!("/{kind}/");
+        if let Some(pos) = query.find(&marker) {
+            let digits: String = query[pos + marker.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                return Some((kind.to_string(), digits));
+            }
+        }
+    }
+    None
+}
+
+/// Ссылка Open Library: openlibrary.org/works/OL123456W.
+/// Ключ работы используется как ID карточки книги.
+fn extract_openlibrary_link(query: &str) -> Option<String> {
+    let pos = query.find("/works/")?;
+    let key: String = query[pos + "/works/".len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if key.is_empty() {
+        None
+    } else {
+        Some(format!("/works/{key}"))
+    }
+}
+
 #[cfg(feature = "network")]
 async fn cinemeta_item_by_imdb(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
+    // Спрашиваем оба типа: Cinemeta иногда отзывается на ID сериала
+    // фантомной карточкой фильма, а на ID фильма — пустым meta. Настоящий
+    // сериал всегда с непустым списком эпизодов, поэтому он точнее.
+    let mut movie_meta: Option<serde_json::Value> = None;
+    let mut series_meta: Option<serde_json::Value> = None;
+    let mut series_with_episodes = false;
     for kind in ["movie", "series"] {
         let url = format!("{}/meta/{}/{}.json", urls.cinemeta_base, kind, id);
         let response = http_client()?.get(&url).send().await?;
@@ -888,59 +968,83 @@ async fn cinemeta_item_by_imdb(urls: &CatalogUrls, id: &str) -> Result<CatalogIt
             .json()
             .await
             .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
-        if let Some(meta) = body.get("meta") {
-            let title = meta
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            if title.is_empty() {
-                continue;
-            }
-            let year = meta
-                .get("year")
-                .and_then(|v| v.as_str())
-                .and_then(|v| v.get(..4))
-                .and_then(|v| v.parse::<i64>().ok());
-            let genres = meta
-                .get("genres")
+        let Some(meta) = body.get("meta").cloned() else {
+            continue;
+        };
+        let title = meta
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        if kind == "movie" {
+            movie_meta = Some(meta);
+        } else {
+            series_with_episodes = meta
+                .get("videos")
                 .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            return Ok(CatalogItem {
-                title: title.into(),
-                original_title: None,
-                item_type: kind.into(),
-                year,
-                description: meta
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                cover: meta
-                    .get("poster")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                genres,
-                runtime: meta
-                    .get("runtime")
-                    .and_then(|v| v.as_str())
-                    .and_then(parse_runtime),
-                pages: None,
-                total_chapters: None,
-                total_episodes: None,
-                seasons: None,
-                provider: "cinemeta".into(),
-                provider_id: id.into(),
-                popularity_score: None,
-                source_url: Some(format!("https://www.imdb.com/title/{id}/")),
-            });
+                .map(|a| !a.is_empty())
+                .unwrap_or(false);
+            series_meta = Some(meta);
         }
     }
-    Err(MyShelfError::Catalog("Карточка IMDb не найдена".into()))
+    let resolved: Option<(&str, serde_json::Value)> = if series_with_episodes {
+        series_meta.map(|meta| ("series", meta))
+    } else if let Some(meta) = movie_meta {
+        Some(("movie", meta))
+    } else {
+        series_meta.map(|meta| ("series", meta))
+    };
+    let Some((kind, meta)) = resolved else {
+        return Err(MyShelfError::Catalog("Карточка IMDb не найдена".into()));
+    };
+    let title = meta
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let year = meta
+        .get("year")
+        .and_then(|v| v.as_str())
+        .and_then(|v| v.get(..4))
+        .and_then(|v| v.parse::<i64>().ok());
+    let genres = meta
+        .get("genres")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(CatalogItem {
+        title: title.into(),
+        original_title: None,
+        item_type: kind.into(),
+        year,
+        description: meta
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        cover: meta
+            .get("poster")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        genres,
+        runtime: meta
+            .get("runtime")
+            .and_then(|v| v.as_str())
+            .and_then(parse_runtime),
+        pages: None,
+        total_chapters: None,
+        total_episodes: None,
+        seasons: None,
+        provider: "cinemeta".into(),
+        provider_id: id.into(),
+        popularity_score: None,
+        source_url: Some(format!("https://www.imdb.com/title/{id}/")),
+    })
 }
 
 #[cfg(feature = "network")]
@@ -1023,10 +1127,23 @@ async fn steam_item_by_id(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
 /// Карточка TMDB по ID: используется refetch_cover для пере-получения
 /// обложки (poster_path → полный URL через image base).
 #[cfg(feature = "network")]
-async fn tmdb_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result<CatalogItem> {
-    // ID у TMDB различается для movie и tv — пробуем оба конечных точки.
-    for kind in ["movie", "tv"] {
-        let url = format!("{}/{}/{}?language=ru-RU", urls.tmdb_base, kind, external_id);
+async fn tmdb_item_by_id(
+    urls: &CatalogUrls,
+    external_id: &str,
+    api_key: &str,
+    preferred_kind: Option<&str>,
+) -> Result<CatalogItem> {
+    // ID у TMDB различается для movie и tv: сначала пробуем тип из ссылки,
+    // затем второй — для refetch_cover тип заранее неизвестен.
+    let kinds = match preferred_kind {
+        Some("tv") => ["tv", "movie"],
+        _ => ["movie", "tv"],
+    };
+    for kind in kinds {
+        let url = format!(
+            "{}/{}/{}?api_key={}&language=ru-RU",
+            urls.tmdb_base, kind, external_id, api_key
+        );
         let response = http_client()?.get(&url).send().await?;
         if !response.status().is_success() {
             continue;
@@ -1046,9 +1163,19 @@ async fn tmdb_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result<Catalo
 
 /// Карточка Jikan по mal_id: аниме или манга — whichever отвечает.
 #[cfg(feature = "network")]
-async fn jikan_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result<CatalogItem> {
-    for kind in ["anime", "manga"] {
-        let url = format!("{}/{}/full/{}", urls.jikan_base, kind, external_id);
+async fn jikan_item_by_id(
+    urls: &CatalogUrls,
+    external_id: &str,
+    preferred_kind: Option<&str>,
+) -> Result<CatalogItem> {
+    // Сначала тип из ссылки (у аниме и манги отдельные ID), затем второй.
+    let kinds = match preferred_kind {
+        Some("manga") => ["manga", "anime"],
+        _ => ["anime", "manga"],
+    };
+    for kind in kinds {
+        // Jikan: /anime/{id}/full, а не /anime/full/{id}.
+        let url = format!("{}/{}/{}/full", urls.jikan_base, kind, external_id);
         let response = http_client()?.get(&url).send().await?;
         if !response.status().is_success() {
             continue;
@@ -1543,8 +1670,13 @@ pub async fn refetch_cover(
     let card = match provider {
         "steam" => steam_item_by_id(&config.urls, external_id).await,
         "cinemeta" => cinemeta_item_by_imdb(&config.urls, external_id).await,
-        "tmdb" => tmdb_item_by_id(&config.urls, external_id).await,
-        "jikan" => jikan_item_by_id(&config.urls, external_id).await,
+        "tmdb" => match config.tmdb_key.as_deref() {
+            Some(api_key) => tmdb_item_by_id(&config.urls, external_id, api_key, None).await,
+            None => Err(MyShelfError::Catalog(
+                "TMDB требует API-ключ (файл tmdb.key рядом с базой)".into(),
+            )),
+        },
+        "jikan" => jikan_item_by_id(&config.urls, external_id, None).await,
         "openlibrary" => openlibrary_item_by_id(&config.urls, external_id).await,
         _ => return Ok(None),
     };
@@ -1701,6 +1833,38 @@ mod tests {
         assert_eq!(split_query_year("Cyberpunk 2077"), ("Cyberpunk 2077", None));
         assert_eq!(split_query_year("Одни из нас 2"), ("Одни из нас 2", None));
         assert_eq!(split_query_year("1984"), ("1984", None));
+    }
+
+    #[test]
+    fn direct_link_extraction_recognizes_catalog_urls() {
+        assert_eq!(
+            extract_mal_link("https://myanimelist.net/anime/16498"),
+            Some(("anime".to_string(), "16498".to_string()))
+        );
+        assert_eq!(
+            extract_mal_link("myanimelist.net/manga/2"),
+            Some(("manga".to_string(), "2".to_string()))
+        );
+        assert_eq!(extract_mal_link("обычный запрос"), None);
+        assert_eq!(
+            extract_tmdb_link("themoviedb.org/movie/438631"),
+            Some(("movie".to_string(), "438631".to_string()))
+        );
+        assert_eq!(
+            extract_tmdb_link("https://www.themoviedb.org/tv/1399"),
+            Some(("tv".to_string(), "1399".to_string()))
+        );
+        assert_eq!(extract_tmdb_link("ведьмак 3"), None);
+        assert_eq!(
+            extract_openlibrary_link("https://openlibrary.org/works/OL8259554W"),
+            Some("/works/OL8259554W".to_string())
+        );
+        // Суффикс пути обрезается по ключу работы.
+        assert_eq!(
+            extract_openlibrary_link("openlibrary.org/works/OL12345W/editions"),
+            Some("/works/OL12345W".to_string())
+        );
+        assert_eq!(extract_openlibrary_link("openlibrary.org/books"), None);
     }
 
     #[test]
