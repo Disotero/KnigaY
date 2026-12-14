@@ -158,8 +158,11 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Failed to remove stale asset $($asset.name)" }
             }
           } else {
-            Write-Host "Release v1.2.1 does not exist yet; the publish step will create it."
+            Write-Host "Release v1.2.1 does not exist yet; creating it now."
+            gh api --method POST "repos/$env:GITHUB_REPOSITORY/releases" -f tag_name="v1.2.1" -f target_commitish="main" -f name="KnigaY 1.2.1" -f body="KnigaY 1.2.1 — Windows installer release." -F draft=false -F prerelease=false
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release v1.2.1" }
           }
+          $global:LASTEXITCODE = 0
 
       # Tag pushes, manual dispatches and the one-shot main marker can publish installers.
       - name: Publish installers to GitHub Release
