@@ -512,10 +512,23 @@ fn hex_digest(raw: &str) -> String {
 /// Detect a year only as a separate final token; title numbers remain intact.
 fn split_query_year(query: &str) -> (&str, Option<i64>) {
     let trimmed = query.trim();
-    let Some((title, token)) = trimmed.rsplit_once(char::is_whitespace) else { return (trimmed, None); };
+    let Some((title, token)) = trimmed.rsplit_once(char::is_whitespace) else {
+        return (trimmed, None);
+    };
     if token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(year) = token.parse::<i64>() {
-            if (1888..=2099).contains(&year) && !title.trim().is_empty() { return (title.trim(), Some(year)); }
+            // A release year cannot be far in the future. This also
+            // prevents numeric title suffixes such as "Cyberpunk 2077"
+            // from being stripped as a year.
+            let latest_plausible_year = chrono::Utc::now()
+                .format("%Y")
+                .to_string()
+                .parse::<i64>()
+                .unwrap_or(2099)
+                + 1;
+            if (1888..=latest_plausible_year).contains(&year) && !title.trim().is_empty() {
+                return (title.trim(), Some(year));
+            }
         }
     }
     (trimmed, None)
@@ -529,8 +542,13 @@ pub fn sort_catalog_results(items: &mut [CatalogItem], query: &str) {
         let title_rank = |item: &CatalogItem| {
             let title = item.title.to_lowercase();
             let original = item.original_title.as_deref().unwrap_or("").to_lowercase();
-            if title == normalized || original == normalized { 0 }
-            else if title.starts_with(&normalized) || original.starts_with(&normalized) { 1 } else { 2 }
+            if title == normalized || original == normalized {
+                0
+            } else if title.starts_with(&normalized) || original.starts_with(&normalized) {
+                1
+            } else {
+                2
+            }
         };
         let year_rank = |item: &CatalogItem| match requested_year {
             Some(year) if item.year == Some(year) => 0,
@@ -538,9 +556,14 @@ pub fn sort_catalog_results(items: &mut [CatalogItem], query: &str) {
             Some(_) => 2,
             None => 0,
         };
-        title_rank(a).cmp(&title_rank(b))
+        title_rank(a)
+            .cmp(&title_rank(b))
             .then_with(|| year_rank(a).cmp(&year_rank(b)))
-            .then_with(|| b.popularity_score.unwrap_or(-1.0).total_cmp(&a.popularity_score.unwrap_or(-1.0)))
+            .then_with(|| {
+                b.popularity_score
+                    .unwrap_or(-1.0)
+                    .total_cmp(&a.popularity_score.unwrap_or(-1.0))
+            })
     });
 }
 /// Ключ кеша каталога для одного провайдера. Публичен, чтобы Tauri-команда
@@ -818,7 +841,7 @@ async fn steam_search(urls: &CatalogUrls, query: &str) -> Result<Vec<CatalogItem
                     seasons: None,
                     provider: "steam".into(),
                     provider_id: id.clone(),
-            popularity_score: None,
+                    popularity_score: None,
                     source_url: Some(format!("{}/app/{}/", urls.steam_store_base, id)),
                 });
             }
@@ -1241,7 +1264,15 @@ async fn jikan_search(
             popularity_score: {
                 let score = entry.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0) / 10.0;
                 let members = entry.get("members").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if score > 0.0 || members > 0.0 { Some((score.clamp(0.0, 1.0) * 60.0 + (members.ln_1p() / 16.12).clamp(0.0, 1.0) * 40.0).clamp(0.0, 100.0)) } else { None }
+                if score > 0.0 || members > 0.0 {
+                    Some(
+                        (score.clamp(0.0, 1.0) * 60.0
+                            + (members.ln_1p() / 16.12).clamp(0.0, 1.0) * 40.0)
+                            .clamp(0.0, 100.0),
+                    )
+                } else {
+                    None
+                }
             },
             source_url: entry
                 .get("url")
@@ -1443,7 +1474,10 @@ fn tmdb_item_from_entry(
         seasons: entry.get("number_of_seasons").and_then(|v| v.as_i64()),
         provider: "tmdb".into(),
         provider_id: id.clone(),
-        popularity_score: entry.get("popularity").and_then(|v| v.as_f64()).map(|v| (v / (v + 20.0) * 100.0).clamp(0.0, 100.0)),
+        popularity_score: entry
+            .get("popularity")
+            .and_then(|v| v.as_f64())
+            .map(|v| (v / (v + 20.0) * 100.0).clamp(0.0, 100.0)),
         source_url: Some(format!(
             "https://www.themoviedb.org/{}/{}",
             if item_type == "series" { "tv" } else { "movie" },
