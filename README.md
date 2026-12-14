@@ -1,4 +1,4 @@
-# <img width="34" height="34" alt="KnigaY" src="https://raw.githubusercontent.com/Disotero/KnigaY/main/src-tauri/icons/icon.ico">  KnigaY
+# <img width="34" height="34" alt="KnigaY" src="https://raw.githubusercontent.com/Disotero/KnigaY/main/src-tauri/icons/knigay.png">  KnigaY
 
 **Локальная личная библиотека: фильмы, сериалы, аниме, манга, книги, видео и игры — с личным советником на вечер.**
 
@@ -13,7 +13,7 @@ KnigaY хранит коллекцию в локальной базе SQLite и 
 
 ## Скачать и запустить
 
-Текущая версия — **1.2.3**.
+Текущая версия — **1.2.5**.
 
 Готовые установщики публикуются на странице [Releases](https://github.com/Disotero/KnigaY/releases).
 
