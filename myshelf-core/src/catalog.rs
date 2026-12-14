@@ -216,7 +216,11 @@ where
         ));
     }
     let query = if rick_link { "Рик и Морти" } else { input };
-    let requested = if rick_link { Some("series") } else { item_type.filter(|t| *t != "all") };
+    let requested = if rick_link {
+        Some("series")
+    } else {
+        item_type.filter(|t| *t != "all")
+    };
     let wants = |kind: &str| requested.is_none() || requested == Some(kind);
 
     // Прямые ссылки: Steam app id, IMDb id, MyAnimeList, TMDB (с ключом)
@@ -891,14 +895,19 @@ fn looks_like_http_url(query: &str) -> bool {
 
 fn is_rick_i_morty_link(query: &str) -> bool {
     let value = query.trim();
-    let value = value.strip_prefix("https://").or_else(|| value.strip_prefix("http://")).unwrap_or(value);
+    let value = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .unwrap_or(value);
     let host = value.split(['/', '?', '#']).next().unwrap_or("");
-    host.eq_ignore_ascii_case("rick-i-morty.com") || host.eq_ignore_ascii_case("www.rick-i-morty.com")
+    host.eq_ignore_ascii_case("rick-i-morty.com")
+        || host.eq_ignore_ascii_case("www.rick-i-morty.com")
 }
 
 #[cfg(test)]
 mod link_detection_tests {
     use super::*;
+
     #[test]
     fn recognizes_rick_and_morty_site_as_series_link() {
         assert!(is_rick_i_morty_link("https://rick-i-morty.com/"));
