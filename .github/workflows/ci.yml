@@ -148,12 +148,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v1.2.1" | ConvertFrom-Json
-          $staleAssets = @($release.assets | Where-Object { -not $_.name.StartsWith("KnigaY_1.2.1_", [StringComparison]::OrdinalIgnoreCase) })
-          foreach ($asset in $staleAssets) {
-            Write-Host "Removing stale release asset: $($asset.name)"
-            gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)"
-            if ($LASTEXITCODE -ne 0) { throw "Failed to remove stale asset $($asset.name)" }
+          $releaseJson = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v1.2.1" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $release = $releaseJson | ConvertFrom-Json
+            $staleAssets = @($release.assets | Where-Object { -not $_.name.StartsWith("KnigaY_1.2.1_", [StringComparison]::OrdinalIgnoreCase) })
+            foreach ($asset in $staleAssets) {
+              Write-Host "Removing stale release asset: $($asset.name)"
+              gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)"
+              if ($LASTEXITCODE -ne 0) { throw "Failed to remove stale asset $($asset.name)" }
+            }
+          } else {
+            Write-Host "Release v1.2.1 does not exist yet; the publish step will create it."
           }
 
       # Tag pushes, manual dispatches and the one-shot main marker can publish installers.
