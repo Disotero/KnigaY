@@ -520,7 +520,12 @@ fn split_query_year(query: &str) -> (&str, Option<i64>) {
             // A release year cannot be far in the future. This also
             // prevents numeric title suffixes such as "Cyberpunk 2077"
             // from being stripped as a year.
-            let latest_plausible_year = chrono::Utc::now().year() + 1;
+            let latest_plausible_year = chrono::Utc::now()
+                .format("%Y")
+                .to_string()
+                .parse::<i64>()
+                .unwrap_or(2099)
+                + 1;
             if (1888..=latest_plausible_year).contains(&year) && !title.trim().is_empty() {
                 return (title.trim(), Some(year));
             }
