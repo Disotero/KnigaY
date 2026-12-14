@@ -462,7 +462,7 @@ async function renderHome() {
     )
     .join(
       "",
-    )}</div><div class="mood-row"><span class="mood-label">Настроение</span>${[
+    )}</div><div class="mood-control"><span class="mood-label">Настроение</span><div class="mood-options">${[
     ["any", "Любое"],
     ["light", "Лёгкое"],
     ["intense", "Захватывающее"],
@@ -473,7 +473,7 @@ async function renderHome() {
       ([v, l]) =>
         `<button class="mood-chip ${state.mood === v ? "active" : ""}" data-action="mood" data-value="${v}">${l}</button>`,
     )
-    .join("")}</div></section>
+    .join("")}</div></div></section>
   ${sectionHead("Подобрали для тебя", "refresh-recs", "По жанрам, времени и твоим действиям")}
   ${horizontalCards(otherRecs, "Пока нечего рекомендовать")}
   ${state.seasonal?.active ? renderAdvent(state.seasonal) : ""}
@@ -657,7 +657,7 @@ function renderProfile() {
   <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div></div>
   <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
   <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.1 · данные хранятся локально</div>`;
+  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.2.5 · данные хранятся локально</div>`;
 }
 
 function openModal(html) {
