@@ -912,7 +912,9 @@ mod link_detection_tests {
     fn recognizes_rick_and_morty_site_as_series_link() {
         assert!(is_rick_i_morty_link("https://rick-i-morty.com/"));
         assert!(is_rick_i_morty_link("http://www.rick-i-morty.com/watch"));
-        assert!(!is_rick_i_morty_link("https://example.com/rick-i-morty.com"));
+        assert!(!is_rick_i_morty_link(
+            "https://example.com/rick-i-morty.com"
+        ));
         assert!(looks_like_http_url("https://example.com"));
         assert!(!looks_like_http_url("Рик и Морти"));
     }
