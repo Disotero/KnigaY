@@ -717,7 +717,7 @@ async fn cinemeta_search(
             seasons: None,
             provider: "cinemeta".into(),
             provider_id: id.into(),
-                popularity_score: None,
+            popularity_score: None,
             source_url: Some(format!("https://www.imdb.com/title/{id}/")),
         });
     }
