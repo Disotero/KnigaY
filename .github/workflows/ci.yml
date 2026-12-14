@@ -112,6 +112,27 @@ jobs:
             Remove-Item -LiteralPath $bundlePath -Recurse -Force
           }
 
+      - name: Regenerate Windows app icon from canonical PNG
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $source = [System.Drawing.Bitmap]::FromFile("src-tauri/icons/knigay.png")
+          try {
+            $bitmap = New-Object System.Drawing.Bitmap($source, 256, 256)
+            try {
+              $handle = $bitmap.GetHicon()
+              try {
+                $icon = [System.Drawing.Icon]::FromHandle($handle)
+                $stream = [System.IO.File]::Create("src-tauri/icons/icon.ico")
+                try { $icon.Save($stream) } finally { $stream.Dispose() }
+              } finally {
+                Add-Type -Namespace Win32 -Name NativeIcon -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr hIcon);'
+                [Win32.NativeIcon]::DestroyIcon($handle) | Out-Null
+              }
+            } finally { $bitmap.Dispose() }
+          } finally { $source.Dispose() }
+          if ((Get-Item "src-tauri/icons/icon.ico").Length -lt 1024) { throw "Generated ICO is unexpectedly small." }
+
       - name: Build Tauri app
         run: npx --yes "@tauri-apps/cli@^2" build
 
