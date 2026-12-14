@@ -284,7 +284,9 @@ function sectionHead(title, link = "", sub = "") {
   return `<div class="section-head"><div><h2>${esc(title)}</h2>${sub ? `<div class="section-sub">${esc(sub)}</div>` : ""}</div>${link ? `<button class="text-link" data-action="${link}">Все</button>` : ""}</div>`;
 }
 function posterCard(item, showRating = true) {
-  return `<article class="poster-card" data-action="detail" data-id="${esc(item.id)}"><div class="poster">${coverPreview(item, "poster-cover")}<span class="poster-badge">${esc(typeLabel(item.type))}</span></div><div class="poster-title">${esc(item.title)}</div><div class="poster-meta">${esc([item.year, (item.genres || [])[0]].filter(Boolean).join(" · "))}</div>${showRating && item.rating ? `<div class="poster-rating">${Number(item.rating).toFixed(1)}<span>/10</span></div>` : ""}</article>`;
+  // title-подсказка: длинные названия в узких карточках обрезаются
+  // многоточием — полное имя видно при наведении/тапе (скриншот №12).
+  return `<article class="poster-card" data-action="detail" data-id="${esc(item.id)}"><div class="poster">${coverPreview(item, "poster-cover")}<span class="poster-badge">${esc(typeLabel(item.type))}</span></div><div class="poster-title" title="${esc(item.title)}">${esc(item.title)}</div><div class="poster-meta" title="${esc([item.year, (item.genres || [])[0]].filter(Boolean).join(" · "))}">${esc([item.year, (item.genres || [])[0]].filter(Boolean).join(" · "))}</div>${showRating && item.rating ? `<div class="poster-rating">${Number(item.rating).toFixed(1)}<span>/10</span></div>` : ""}</article>`;
 }
 function horizontalCards(items, emptyText = "Пока здесь пусто") {
   return items.length
