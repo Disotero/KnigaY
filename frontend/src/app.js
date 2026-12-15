@@ -84,6 +84,7 @@ const state = {
   collectionDraft: null,
   addToCollectionItem: null,
   refetchingCover: false,
+  repairingCovers: false,
 };
 const view = document.getElementById("view");
 const modalRoot = document.getElementById("modal-root");
@@ -152,9 +153,14 @@ function coverPreview(item, className = "") {
   if (!hasCover(item)) {
     return `<div class="no-cover-preview ${esc(className)}" role="img" aria-label="Нет обложки">Нет обложки</div>`;
   }
-  return `<img class="${esc(className)}" loading="lazy" src="${cover(item)}" alt="${esc(item?.title || "")}">`;
+  return `<img class="${esc(className)}" loading="lazy" data-item-id="${esc(item?.id || "")}" src="${cover(item)}" alt="${esc(item?.title || "")}">`;
 }
-// Битое изображение (файл удалён/офлайн) заменяется локальной заглушкой.
+
+// Сломанные обложки (файл удалён, недоступен, не перенёсся из старой
+// резервной копии): id записей собираются по событиям <img> и используются
+// кнопкой «Восстановить обложки» в профиле. Успешная загрузка убирает id —
+// набор сходится к реально битым записям.
+const brokenCoverIds = new Set();
 window.addEventListener(
   "error",
   (event) => {
@@ -162,6 +168,28 @@ window.addEventListener(
     if (img && img.tagName === "IMG" && !img.dataset.fallback) {
       img.dataset.fallback = "1";
       img.src = "assets/poster-generic.svg";
+      if (img.dataset.itemId) {
+        brokenCoverIds.add(img.dataset.itemId);
+        updateRepairCoversRow();
+      }
+    }
+  },
+  true,
+);
+window.addEventListener(
+  "load",
+  (event) => {
+    const img = event.target;
+    // После подмены на заглушку (dataset.fallback) загрузка успешна,
+    // но запись остаётся битой — из набора не убираем.
+    if (
+      img &&
+      img.tagName === "IMG" &&
+      !img.dataset.fallback &&
+      img.dataset.itemId
+    ) {
+      brokenCoverIds.delete(img.dataset.itemId);
+      updateRepairCoversRow();
     }
   },
   true,
@@ -725,8 +753,70 @@ function renderProfile() {
   <div class="settings-group"><h3>ЖАНРОВЫЕ ПРЕДПОЧТЕНИЯ</h3><div class="chip-row">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div><div class="section-sub" style="margin-top:7px">Учитываются при формировании рекомендаций. Оценки постепенно корректируют профиль.</div></div>
   <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div></div>
   <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
-  <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.2.6 · данные хранятся локально</div>`;
+  <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
+  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.2.7 · данные хранятся локально</div>`;
+  updateRepairCoversRow();
+}
+
+// Строка «Обложки не восстановились» в профиле: видна, только если
+// среди открытых обложек есть битые, которые можно перекачать
+// (записи с внешним ID провайдера). Ремонт — реальные запросы к источникам.
+function updateRepairCoversRow() {
+  const row = document.getElementById("repair-covers-row");
+  if (!row) return;
+  const broken = state.items.filter(
+    (item) => brokenCoverIds.has(item.id) && canRefetchCover(item),
+  );
+  const button = document.getElementById("repair-covers-btn");
+  if (!broken.length) {
+    row.hidden = true;
+    return;
+  }
+  row.hidden = false;
+  if (button) {
+    button.textContent = state.repairingCovers
+      ? "Обновляем…"
+      : `Восстановить (${broken.length})`;
+    button.disabled = Boolean(state.repairingCovers);
+  }
+}
+
+async function repairCovers() {
+  if (state.repairingCovers) return;
+  const targets = state.items.filter(
+    (item) => brokenCoverIds.has(item.id) && canRefetchCover(item),
+  );
+  if (!targets.length) {
+    notify("Сломанных обложек не найдено");
+    return;
+  }
+  state.repairingCovers = true;
+  updateRepairCoversRow();
+  let repaired = 0;
+  for (const item of targets) {
+    try {
+      const outcome = await api.refetchItemCover(item.id);
+      // Обложка реально перекачана из источника → запись больше не битая.
+      // Путь кеша детерминирован по URL и мог совпасть со старым, поэтому
+      // ориентируемся на refreshed, а не на изменение пути.
+      if (outcome?.refreshed) {
+        repaired += 1;
+        brokenCoverIds.delete(item.id);
+      }
+    } catch {
+      // Источник недоступен — запись пропускается, остальные продолжаются.
+    }
+  }
+  state.repairingCovers = false;
+  await refresh();
+  // Пользователь мог уйти с профиля во время перекачки — тогда
+  // перерисовываем только данные, без принудительной навигации.
+  if (state.page === "profile") renderProfile();
+  notify(
+    repaired === targets.length
+      ? `Обложки восстановлены: ${repaired}`
+      : `Восстановлено обложек: ${repaired} из ${targets.length}`,
+  );
 }
 
 function openModal(html) {
@@ -1340,6 +1430,8 @@ async function handleClick(e) {
       await refresh();
       renderProfile();
       notify("Тег удалён");
+    } else if (action === "repair-covers") {
+      await repairCovers();
     } else if (action === "export") {
       await api.exportBackup();
       notify("Резервная копия подготовлена");
@@ -1906,10 +1998,11 @@ async function refetchCover(id) {
   state.refetchingCover = true;
   openDetail(item); // кнопка уходит в «Обновляем…»
   try {
-    const updated = await api.refetchItemCover(id);
+    const outcome = await api.refetchItemCover(id);
     await refresh();
-    openDetail(getItem(id) || updated);
-    if (updated && updated.cover && updated.cover !== item.cover) {
+    openDetail(getItem(id) || outcome?.item);
+    if (outcome?.refreshed) {
+      brokenCoverIds.delete(id);
       notify("Обложка обновлена");
     } else {
       notify("Обложку обновить не удалось — источник недоступен");

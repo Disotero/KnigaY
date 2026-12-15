@@ -565,12 +565,25 @@ fn provider_batches_from(items: &[CatalogItem]) -> Vec<catalog::ProviderBatch> {
         .collect()
 }
 
+/// Результат перезапроса обложки: обновлённая запись и признак того,
+/// что картинка реально перекачана из источника (файл записан/валиден).
+/// Путь к кешу детерминирован по URL, поэтому совпадение пути со старым
+/// не означает неудачу — frontend ориентируется на `refreshed`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverRefetchOutcome {
+    item: MediaItem,
+    refreshed: bool,
+}
+
 /// Пере-получение обложки существующей записи (PROMPT §8): запись с
 /// внешним ID провайдера, у которой обложка не скачалась, может её
 /// безопасно перезапросить. Библиотека при открытии ничего не качает —
-/// только по этому явному вызову.
+/// только по этому явному вызову. Восстановление сразу пачки записей
+/// (после импорта старой копии без встроенных изображений) делает
+/// frontend через серию таких вызовов.
 #[tauri::command]
-async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<MediaItem> {
+async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<CoverRefetchOutcome> {
     let (provider, external_id) = {
         let repository = repo(&state)?;
         let item = repository.get_item(&id)?;
@@ -578,20 +591,36 @@ async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<Me
     };
     let (Some(provider), Some(external_id)) = (provider, external_id) else {
         // Без внешнего ID перезапрос невозможен — запись не трогаем.
-        return repo(&state)?.get_item(&id);
+        let item = repo(&state)?.get_item(&id)?;
+        return Ok(CoverRefetchOutcome {
+            item,
+            refreshed: false,
+        });
     };
     let config = { config(&state)?.clone() };
     let cover = catalog::refetch_cover(&config, &provider, &external_id, &id).await?;
     let repository = repo(&state)?;
     match cover {
-        Some(local_path) => repository.update_item(
-            &id,
-            &ItemPayload {
-                cover: Some(Some(local_path)),
-                ..Default::default()
-            },
-        ),
-        None => repository.get_item(&id),
+        Some(local_path) => {
+            let item = repository.update_item(
+                &id,
+                &ItemPayload {
+                    cover: Some(Some(local_path)),
+                    ..Default::default()
+                },
+            )?;
+            Ok(CoverRefetchOutcome {
+                item,
+                refreshed: true,
+            })
+        }
+        None => {
+            let item = repository.get_item(&id)?;
+            Ok(CoverRefetchOutcome {
+                item,
+                refreshed: false,
+            })
+        }
     }
 }
 

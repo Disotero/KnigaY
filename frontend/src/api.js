@@ -1570,14 +1570,16 @@ export const api = {
   },
 
   // Пере-получение обложки записи с внешним ID провайдера (кнопка
-  // «Обновить обложку» в деталях): backend перезапрашивает карточку
-  // источника и качает обложку в локальный кеш.
+  // «Обновить обложку» в деталях и авторемонт в профиле): backend
+  // перезапрашивает карточку источника и качает обложку в локальный кеш.
+  // Возвращает { item, refreshed }: refreshed — картинка реально скачана
+  // (путь кеша детерминирован по URL и мог не измениться).
   async refetchItemCover(id) {
     if (this.isTauri()) return await invoke("refetch_item_cover", { id });
     return updateDemo((s) => {
       const item = demoItem(s, id);
-      // В demo просто помечаем, что обложка «перепробована».
-      return deepCopy(item);
+      // В demo перекачать картинку нечем — честно возвращаем неудачу.
+      return { item: deepCopy(item), refreshed: false };
     });
   },
 
