@@ -33,6 +33,17 @@ pub struct Backup {
     /// Формат v2: пользовательские события.
     #[serde(default)]
     pub user_events: Vec<BackupUserEvent>,
+    /// Встроенные локальные файлы обложек. Старые JSON-копии без поля совместимы.
+    #[serde(default)]
+    pub cover_images: Vec<BackupCover>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupCover {
+    pub item_id: String,
+    pub file_name: String,
+    pub data_base64: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -84,7 +95,25 @@ pub struct BackupUserEvent {
 impl Repository {
     /// Экспорт: произведения, настройки, история действий, событийные календари.
     pub fn export_backup(&self) -> Result<String> {
-        let items = self.list_items(&crate::dto::ItemFilters::default())?;
+        let mut items = self.list_items(&crate::dto::ItemFilters::default())?;
+        let mut cover_images = Vec::new();
+        if let Some(db_path) = self.conn().path() {
+            if let Some(app_dir) = PathBuf::from(db_path).parent() {
+                let cache_dir = app_dir.join("cover_cache");
+                for item in &items {
+                    let Some(raw_path) = item.cover.as_deref() else { continue };
+                    let path = PathBuf::from(raw_path);
+                    if !path.starts_with(&cache_dir) || !path.is_file() { continue; }
+                    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                    let bytes = std::fs::read(&path)?;
+                    cover_images.push(BackupCover {
+                        item_id: item.id.clone(),
+                        file_name: file_name.to_string(),
+                        data_base64: base64_encode(&bytes),
+                    });
+                }
+            }
+        }
         let preferences = self.get_preferences()?;
         let actions = self.list_actions(100_000)?;
         let advent_entries = self.list_advent_entries()?;
@@ -101,6 +130,7 @@ impl Repository {
             advent_entries,
             event_calendar_entries,
             user_events,
+            cover_images,
         };
         serde_json::to_string_pretty(&backup).map_err(|e| MyShelfError::Internal(e.to_string()))
     }
@@ -179,8 +209,36 @@ impl Repository {
     /// БД остаётся в исходном состоянии. Копии v1 (только adventEntries)
     /// и v2 (полные событийные календари) поддерживаются.
     pub fn import_backup(&self, json_text: &str) -> Result<ImportResult> {
-        let backup: Backup = parse_backup(json_text)?;
+        let mut backup: Backup = parse_backup(json_text)?;
         validate_backup(&backup)?;
+
+        // Восстанавливаем изображения в локальный кеш рядом с БД. Имя файла
+        // берётся только как basename, чтобы JSON не мог записать файл вне кеша.
+        if !backup.cover_images.is_empty() {
+            let db_path = self.conn().path().ok_or_else(|| {
+                MyShelfError::BackupCorrupted("невозможно определить папку для обложек".into())
+            })?;
+            let app_dir = PathBuf::from(db_path).parent().map(PathBuf::from).ok_or_else(|| {
+                MyShelfError::BackupCorrupted("невозможно определить папку данных".into())
+            })?;
+            let cache_dir = app_dir.join("cover_cache");
+            std::fs::create_dir_all(&cache_dir)?;
+            for cover in &backup.cover_images {
+                let name = PathBuf::from(&cover.file_name);
+                if name.file_name().and_then(|n| n.to_str()) != Some(cover.file_name.as_str()) {
+                    return Err(MyShelfError::BackupCorrupted("недопустимое имя файла обложки".into()));
+                }
+                let bytes = base64_decode(&cover.data_base64)?;
+                if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
+                    return Err(MyShelfError::BackupCorrupted("недопустимый размер файла обложки".into()));
+                }
+                let target = cache_dir.join(&cover.file_name);
+                std::fs::write(&target, bytes)?;
+                if let Some(item) = backup.items.iter_mut().find(|item| item.id == cover.item_id) {
+                    item.cover = Some(target.to_string_lossy().into_owned());
+                }
+            }
+        }
 
         // Предварительный снимок текущего состояния: копия файла БД
         // рядом с основной базой (только для файловых БД).
@@ -293,6 +351,45 @@ impl Repository {
             .backup(rusqlite::DatabaseName::Main, &backup_path, None)?;
         Ok(())
     }
+}
+
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let a = chunk[0];
+        let b = *chunk.get(1).unwrap_or(&0);
+        let c = *chunk.get(2).unwrap_or(&0);
+        out.push(BASE64[(a >> 2) as usize] as char);
+        out.push(BASE64[(((a & 3) << 4) | (b >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { BASE64[(((b & 15) << 2) | (c >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { BASE64[(c & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut block = [0u8; 4];
+    let mut count = 0;
+    for byte in input.bytes().filter(|b| !b.is_ascii_whitespace()) {
+        if byte == b'=' { break; }
+        let value = BASE64.iter().position(|candidate| *candidate == byte)
+            .ok_or_else(|| MyShelfError::BackupCorrupted("некорректные данные обложки".into()))? as u8;
+        block[count] = value;
+        count += 1;
+        if count == 4 {
+            out.push((block[0] << 2) | (block[1] >> 4));
+            out.push((block[1] << 4) | (block[2] >> 2));
+            out.push((block[2] << 6) | block[3]);
+            count = 0;
+        }
+    }
+    if count >= 2 { out.push((block[0] << 2) | (block[1] >> 4)); }
+    if count >= 3 { out.push((block[1] << 4) | (block[2] >> 2)); }
+    Ok(out)
 }
 
 fn parse_backup(json_text: &str) -> Result<Backup> {
