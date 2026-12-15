@@ -384,13 +384,20 @@ function deepCopy(value) {
   return JSON.parse(JSON.stringify(value));
 }
 function downloadBackup(text) {
-  const blob = new Blob([text], { type: "application/json" });
+  const blob = new Blob([text], { type: "application/json;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
+  const date = new Date().toISOString().slice(0, 10);
   a.href = url;
-  a.download = "myshelf-backup.json";
+  a.download = `knigay-backup-${date}.json`;
+  a.hidden = true;
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+
+  // WebView2 может начать обработку загрузки после click().
+  // Не отзывать object URL синхронно: иначе скачивание обрывается.
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 function uid(prefix = "item") {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
