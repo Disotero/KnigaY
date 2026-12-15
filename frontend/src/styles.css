@@ -241,6 +241,9 @@ textarea:focus-visible {
   padding: 8px 11px;
   font-size: 11px;
   font-weight: 600;
+  /* Кнопка не переносит свой текст внутри: на узком экране «Добавить»
+     ломалось на две строки посреди слова (аудит на 380px). */
+  white-space: nowrap;
   transition:
     background 0.15s,
     border 0.15s,
@@ -277,6 +280,16 @@ textarea:focus-visible {
   color: #e0aaa2;
   border-color: #72433e;
   background: #2c1d1b;
+}
+.btn-sand {
+  background: #d7ad79;
+  color: #211a13;
+  border-color: #d7ad79;
+}
+.btn-sand:hover {
+  background: #e2bd8d;
+  border-color: #e2bd8d;
+  color: #211a13;
 }
 .section {
   margin: 18px 0 21px;
@@ -650,7 +663,18 @@ textarea:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   margin: 5px 0 16px;
+}
+.page-header > div:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.page-header-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
 }
 .page-title {
   font-family: "Segoe UI Variable", "Segoe UI", Arial, sans-serif;
@@ -1219,7 +1243,12 @@ textarea:focus-visible {
   opacity: 0;
   transition: 0.18s;
   pointer-events: none;
-  white-space: nowrap;
+  /* Длинные тексты ошибок не должны вылезать за края узкого окна:
+     тост переносит строки и ограничен шириной окна. */
+  white-space: normal;
+  max-width: min(430px, calc(100vw - 28px));
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 .toast.show {
   opacity: 1;
@@ -1613,11 +1642,15 @@ textarea:focus-visible {
 }
 .collection-admin-info {
   min-width: 0;
+  flex: 1 1 auto;
   display: grid;
   gap: 3px;
 }
 .collection-admin-info b {
   font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .collection-admin-info small {
   color: var(--muted);
@@ -1649,6 +1682,36 @@ textarea:focus-visible {
 .collection-pick small {
   color: var(--muted);
   font-size: 9px;
+}
+/* Состав коллекции: строка-переключатель «добавить / уже в коллекции». */
+.collection-pick-info {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+}
+.collection-pick-info b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collection-pick-state {
+  flex: none;
+  font-size: 9px;
+  color: var(--muted);
+  border: 1px solid #3c3a34;
+  border-radius: 5px;
+  padding: 3px 7px;
+  white-space: nowrap;
+}
+.collection-pick.member .collection-pick-state {
+  color: #9ec79a;
+  border-color: #46543f;
+  background: #21261e;
+}
+.collection-pick.member {
+  border-color: #3f4a3c;
+  background: #1f2320;
 }
 .chevron {
   color: var(--muted);
@@ -1837,6 +1900,7 @@ body {
   background: linear-gradient(145deg, #202327, #17191c);
   border: 1px solid rgba(220, 210, 194, 0.13);
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .poster .no-cover-preview {
   aspect-ratio: 2/2.85;
@@ -1875,4 +1939,26 @@ body {
 }
 .icon-btn .ui-icon {
   display: block;
+}
+
+/* ===== Настоящее приложение (Tauri): окно целиком — приложение =====
+   Рамка «телефона», тень и золотая обводка нужны только в браузерном
+   preview. В Tauri html.tauri ставится до первой отрисовки: приложение
+   занимает всё окно без внешних обводок и отступов (рамка окна уже
+   отключена в tauri.conf.json). */
+html.tauri body {
+  display: block;
+  background: var(--bg-deep);
+}
+html.tauri .desktop-stage {
+  background: var(--bg-deep);
+}
+html.tauri .app-window {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  aspect-ratio: auto;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
 }
