@@ -18,6 +18,9 @@ const PROVIDER_LABELS = {
   jikan: "Аниме и манга · MyAnimeList",
   openlibrary: "Книги · Open Library",
   steam: "Игры · Steam",
+  // Кандидат из метаданных произвольной страницы: бэкенд открыл ссылку,
+  // извлёк og:title/JSON-LD и предложил карточку для проверки.
+  web: "Из ссылки · метаданные страницы",
   demo: "Демо-каталог",
 };
 function providerLabel(provider) {
@@ -740,7 +743,7 @@ function catalogResultsMarkup() {
   if (state.catalogQuery.trim().length >= 2) {
     return '<div class="catalog-status">Ничего не найдено. Попробуй другое название — или добавь вручную, книга/тайтл может просто не быть в каталоге.</div>';
   }
-  return '<div class="catalog-status">Начни вводить название — KnigaY сама поищет фильм, сериал, аниме, мангу, книгу или игру. Можно вставить ссылку IMDb, Steam, MyAnimeList или Open Library.</div>';
+  return '<div class="catalog-status">Начни вводить название — KnigaY сама поищет фильм, сериал, аниме, мангу, книгу или игру. Можно вставить ссылку IMDb, Steam, MyAnimeList, Open Library — или ссылку на любую страницу фильма, книги или игры: KnigaY откроет её в бэкенде и сама найдёт название.</div>';
 }
 // Релевантность выдачи: точное совпадение → совпадение с начала
 // названия → все слова запроса в названии → хотя бы одно слово →
@@ -880,7 +883,7 @@ function renderAddModal() {
   const catalog =
     '<form id="catalog-search-form"><div class="catalog-search-form"><div class="field"><label for="catalog-query">Название или ссылка</label><input id="catalog-query" name="query" value="' +
     esc(state.catalogQuery) +
-    '" placeholder="Название или ссылка IMDb / Steam / MyAnimeList…" autocomplete="off" autofocus></div>' +
+    '" placeholder="Название, ссылка IMDb / Steam / MyAnimeList… или страница произведения" autocomplete="off" autofocus></div>' +
     typeChips +
     '</div><div class="catalog-results">' +
     resultCards +
@@ -1012,6 +1015,20 @@ async function handleClick(e) {
     } else if (action === "catalog-add") {
       const found = state.catalogResults[Number(button.dataset.index)];
       if (!found) return;
+      // Кандидат из метаданных произвольной страницы: сначала форма
+      // предзаполнения — тип/год с обычного сайта угадываются, и
+      // пользователь подтверждает их перед добавлением в библиотеку.
+      if (found.provider === "web") {
+        state.draft = {
+          ...found,
+          status: "want",
+          priority: 2,
+          _fromCatalog: true,
+        };
+        state.modalTab = "manual";
+        renderAddModal();
+        return;
+      }
       // Сериалы и аниме открывают форму с полем «Сезон»: пользователь может
       // сразу указать, с какого сезона начинает смотреть (жалоба №8/№9 —
       // «хочу добавить 3 сезон и чтобы он сразу был 3»), а не добавлять
