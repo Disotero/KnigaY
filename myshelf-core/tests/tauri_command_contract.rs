@@ -121,6 +121,7 @@ fn all_tauri_command_bodies_run_against_core() {
         tmdb_key: None,
         urls: CatalogUrls::default(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
+        ..Default::default()
     };
     let found = CatalogItem {
         title: "Из каталога".into(),

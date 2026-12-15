@@ -11,6 +11,7 @@
 use crate::dto::CatalogItem;
 use crate::error::{MyShelfError, Result};
 use crate::repository::Repository;
+use crate::urlmeta::{PageMetadata, UrlGuard};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -144,6 +145,20 @@ pub struct CatalogConfig {
     /// Адреса API провайдеров; в тестах указывают на mock HTTP-сервер.
     pub urls: CatalogUrls,
     pub cover_cache_dir: Option<PathBuf>,
+    /// Правило допуска адресов для пользовательских ссылок и внешних
+    /// обложек (SSRF-защита). Боевой режим — только публичные адреса.
+    pub url_guard: UrlGuard,
+}
+
+impl Default for CatalogConfig {
+    fn default() -> Self {
+        CatalogConfig {
+            tmdb_key: None,
+            urls: CatalogUrls::default(),
+            cover_cache_dir: None,
+            url_guard: UrlGuard::public(),
+        }
+    }
 }
 
 /// Полуавтоматический детектор типа для запросов без фильтра.
@@ -176,6 +191,7 @@ impl CatalogConfig {
             tmdb_key,
             urls: CatalogUrls::default(),
             cover_cache_dir: Some(app_dir.join("cover_cache")),
+            url_guard: UrlGuard::public(),
         }
     }
 }
@@ -201,29 +217,51 @@ where
     F: FnMut(ProviderBatch) -> R,
     R: std::future::Future<Output = ()>,
 {
-    let input = validate_query(query)?;
-    let rick_link = is_rick_i_morty_link(input);
-    if looks_like_http_url(input)
-        && !rick_link
-        && extract_steam_app_id(input).is_none()
-        && extract_imdb_id(input).is_none()
-        && extract_mal_link(input).is_none()
-        && extract_openlibrary_link(input).is_none()
-        && extract_tmdb_link(input).is_none()
-    {
-        return Err(MyShelfError::Catalog(
-            "Эта ссылка пока не поддерживается. Используй IMDb, TMDB, Steam, MyAnimeList или Open Library — либо введи название произведения.".into(),
-        ));
-    }
-    let query = if rick_link {
-        "Рик и Морти"
+    // Любая ссылка (не ссылка известного каталога) сначала открывается
+    // бэкендом: из HTML извлекаются Open Graph / JSON-LD / <title>, а по
+    // найденному названию ищутся кандидаты в известных каталогах. Частных
+    // обработчиков отдельных сайтов нет: механизм одинаков для всех адресов.
+    let trimmed_query = query.trim();
+    let is_url_input = looks_like_url_input(trimmed_query)
+        && extract_steam_app_id(trimmed_query).is_none()
+        && extract_imdb_id(trimmed_query).is_none()
+        && extract_mal_link(trimmed_query).is_none()
+        && extract_openlibrary_link(trimmed_query).is_none()
+        && extract_tmdb_link(trimmed_query).is_none();
+    let (query, requested, page_fallback) = if is_url_input {
+        if trimmed_query.chars().count() > 600 {
+            return Err(MyShelfError::Validation(
+                "Ссылка длиннее 600 символов".into(),
+            ));
+        }
+        let page = crate::urlmeta::fetch_page_metadata(&config.url_guard, trimmed_query).await?;
+        let no_title = || {
+            MyShelfError::Catalog(
+                "На странице не удалось найти название произведения — введи название вручную или вставь ссылку IMDb, TMDB, Steam, MyAnimeList или Open Library.".into(),
+            )
+        };
+        let raw_title = page.title.clone().ok_or_else(no_title)?;
+        let title = crate::urlmeta::clean_title(&raw_title, &page.host);
+        if title.is_empty() {
+            return Err(no_title());
+        }
+        // Год из даты публикации уточняет сортировку (год уходит в запрос
+        // как последний токен и отрезается при ранжировании).
+        let effective_query = match page.year {
+            Some(year) if !title.ends_with(&year.to_string()) => {
+                format!("{title} {year}")
+            }
+            _ => title.clone(),
+        };
+        let requested = item_type.filter(|t| *t != "all").or(page.item_type_hint);
+        let fallback = page_fallback_candidate(&page, &title);
+        (effective_query, requested, Some(fallback))
     } else {
-        input
-    };
-    let requested = if rick_link {
-        Some("series")
-    } else {
-        item_type.filter(|t| *t != "all")
+        (
+            validate_query_for_search(query)?.into_owned(),
+            item_type.filter(|t| *t != "all"),
+            None,
+        )
     };
     let wants = |kind: &str| requested.is_none() || requested == Some(kind);
 
@@ -231,24 +269,24 @@ where
     // и Open Library — точная карточка вместо текстового поиска
     // (жалоба №6: «нужно возможность вставить ссылку и чтобы понял,
     // что это за произведение»).
-    if let Some(id) = extract_steam_app_id(query) {
+    if let Some(id) = extract_steam_app_id(&query) {
         let item = steam_item_by_id(&config.urls, &id).await?;
         return Ok(vec![item]);
     }
-    if let Some(id) = extract_imdb_id(query) {
+    if let Some(id) = extract_imdb_id(&query) {
         if let Ok(item) = cinemeta_item_by_imdb(&config.urls, &id).await {
             return Ok(vec![item]);
         }
     }
-    if let Some((kind, id)) = extract_mal_link(query) {
+    if let Some((kind, id)) = extract_mal_link(&query) {
         let item = jikan_item_by_id(&config.urls, &id, Some(&kind)).await?;
         return Ok(vec![item]);
     }
-    if let Some(id) = extract_openlibrary_link(query) {
+    if let Some(id) = extract_openlibrary_link(&query) {
         let item = openlibrary_item_by_id(&config.urls, &id).await?;
         return Ok(vec![item]);
     }
-    if let Some((kind, id)) = extract_tmdb_link(query) {
+    if let Some((kind, id)) = extract_tmdb_link(&query) {
         let Some(api_key) = config.tmdb_key.clone() else {
             return Err(MyShelfError::Catalog(
                 "TMDB отдаёт карточку по ссылке только с API-ключом. Скопируй ссылку IMDb или найди произведение по названию.".into(),
@@ -263,7 +301,7 @@ where
     // Future строится ВНУТРИ задачи (async move клонирует нужные данные),
     // поэтому заимствования не выходят за границу spawn.
     let urls = config.urls.clone();
-    let query_owned = query.to_string();
+    let query_owned = query.clone();
     let mut join_set = tokio::task::JoinSet::new();
     if wants("movie") {
         join_set.spawn({
@@ -375,7 +413,13 @@ where
             Err(error) => provider_failures.push(format!("{provider}: {error}")),
         }
     }
+    // Универсальный импорт по ссылке: если каталоги недоступны или в них
+    // нет этого произведения, пользователь всё равно получает карточку из
+    // метаданных самой страницы — осознанный выбор, а не тупиковая ошибка.
     if combined.is_empty() && successful_providers == 0 && !provider_failures.is_empty() {
+        if let Some(fallback) = page_fallback {
+            return Ok(vec![fallback]);
+        }
         let details = provider_failures
             .into_iter()
             .take(2)
@@ -385,16 +429,45 @@ where
             "Каталоги недоступны. Проверь подключение к интернету. {details}"
         )));
     }
-    sort_catalog_results(&mut combined, query);
+    sort_catalog_results(&mut combined, &query);
     let mut seen = std::collections::HashSet::new();
     combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
     combined.truncate(MAX_COMBINED_RESULTS);
     if combined.is_empty() {
+        if let Some(fallback) = page_fallback {
+            return Ok(vec![fallback]);
+        }
         return Err(MyShelfError::Catalog(
             "Ничего не найдено. Попробуй другое название.".into(),
         ));
     }
     Ok(combined)
+}
+
+/// Карточка-кандидат из метаданных страницы (провайдер "web"). Тип
+/// берётся из JSON-LD/og:type, иначе «movie» — перед добавлением frontend
+/// открывает форму предзаполнения, где тип можно поправить.
+#[cfg(feature = "network")]
+fn page_fallback_candidate(page: &PageMetadata, title: &str) -> CatalogItem {
+    let id_source = format!("{}|{title}", page.final_url);
+    CatalogItem {
+        title: title.to_string(),
+        original_title: None,
+        item_type: page.item_type_hint.unwrap_or("movie").to_string(),
+        year: page.year,
+        description: page.description.clone(),
+        cover: page.image.clone(),
+        genres: page.genres.clone(),
+        runtime: None,
+        pages: None,
+        total_chapters: None,
+        total_episodes: None,
+        seasons: None,
+        provider: "web".into(),
+        provider_id: hex_digest(&id_source)[..16].to_string(),
+        popularity_score: None,
+        source_url: Some(page.final_url.clone()),
+    }
 }
 
 /// Обёртка, превращающая future поиска в кортеж (провайдер, тип, результат).
@@ -430,6 +503,15 @@ pub async fn cache_cover(
         .ok_or_else(|| MyShelfError::Cover("папка кеша обложек не настроена".into()))?;
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Ok(None); // уже локальный путь
+    }
+    // Обложка — тоже внешний адрес, и он обязан проходить правило допуска
+    // (для пользовательских ссылок это og:image произвольного сайта).
+    // Запрещённый адрес ведёт себя как недоступная обложка: остаётся
+    // заглушка «Нет обложки», запрос во внутреннюю сеть не выполняется.
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        if config.url_guard.resolve(&parsed).await.is_err() {
+            return Ok(None);
+        }
     }
     let extension = Path::new(url)
         .extension()
@@ -897,15 +979,11 @@ fn looks_like_http_url(query: &str) -> bool {
     value.starts_with("https://") || value.starts_with("http://") || value.starts_with("www.")
 }
 
-fn is_rick_i_morty_link(query: &str) -> bool {
-    let value = query.trim();
-    let value = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-        .unwrap_or(value);
-    let host = value.split(['/', '?', '#']).next().unwrap_or("");
-    host.eq_ignore_ascii_case("rick-i-morty.com")
-        || host.eq_ignore_ascii_case("www.rick-i-morty.com")
+/// Любой ввод со схемой («ftp://…», «javascript:…») считается ссылкой:
+/// пользователь увидит понятную ошибку вместо бессмысленного текстового
+/// поиска по адресной строке.
+fn looks_like_url_input(query: &str) -> bool {
+    looks_like_http_url(query) || query.trim().to_ascii_lowercase().contains("://")
 }
 
 #[cfg(test)]
@@ -913,18 +991,21 @@ mod link_detection_tests {
     use super::*;
 
     #[test]
-    fn recognizes_rick_and_morty_site_as_series_link() {
-        assert!(is_rick_i_morty_link("https://rick-i-morty.com/"));
-        assert!(is_rick_i_morty_link("http://www.rick-i-morty.com/watch"));
-        assert!(!is_rick_i_morty_link(
-            "https://example.com/rick-i-morty.com"
-        ));
+    fn url_shape_detection_matches_known_shapes() {
         assert!(looks_like_http_url("https://example.com"));
+        assert!(looks_like_http_url("WWW.Example.Com/page"));
         assert!(!looks_like_http_url("Рик и Морти"));
+        assert!(!looks_like_http_url("tt0111161"));
     }
 }
 
 fn extract_steam_app_id(query: &str) -> Option<String> {
+    // Маркер /app/ имеет смысл только на домене Steam: у произвольных
+    // сайтов путь /app/<число> не является ID игры, и ссылка на такую
+    // страницу обязана идти в универсальный импорт по метаданным.
+    if !query.to_ascii_lowercase().contains("steampowered.com") {
+        return None;
+    }
     let start = query.find("/app/")? + 5;
     let digits: String = query[start..]
         .chars()
@@ -938,16 +1019,23 @@ fn extract_steam_app_id(query: &str) -> Option<String> {
 }
 
 fn extract_imdb_id(query: &str) -> Option<String> {
-    let start = query.find("tt")?;
-    let digits = query[start + 2..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .count();
-    if digits < 5 {
-        None
-    } else {
-        Some(query[start..start + 2 + digits].to_string())
+    // Ищем ВЕ все вхождения «tt»: первое может быть частью другого слова
+    // («https»), и раньше это ломало распознавание ссылок IMDb целиком.
+    // Настоящий IMDb ID — «tt» + минимум 5 цифр сразу после «tt».
+    let lower = query.to_ascii_lowercase();
+    let mut search_from = 0usize;
+    while let Some(pos) = lower[search_from..].find("tt") {
+        let start = search_from + pos;
+        let digits: String = lower[start + 2..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if digits.len() >= 5 {
+            return Some(lower[start..start + 2 + digits.len()].to_string());
+        }
+        search_from = start + 2;
     }
+    None
 }
 
 /// Ссылка MyAnimeList: myanimelist.net/anime/16498 или /manga/2.
@@ -955,6 +1043,11 @@ fn extract_imdb_id(query: &str) -> Option<String> {
 /// Тип из адреса сохраняется: у аниме и манги отдельные пространства ID,
 /// и без него ссылка на мангу могла бы открыть аниме с тем же номером.
 fn extract_mal_link(query: &str) -> Option<(String, String)> {
+    // Тип из адреса сохраняется: у аниме и манги отдельные пространства ID,
+    // и без него ссылка на мангу могла бы открыть аниме с тем же номером.
+    if !query.to_ascii_lowercase().contains("myanimelist.net") {
+        return None;
+    }
     for kind in ["anime", "manga"] {
         let marker = format!("/{kind}/");
         if let Some(pos) = query.find(&marker) {
@@ -974,6 +1067,11 @@ fn extract_mal_link(query: &str) -> Option<(String, String)> {
 /// Карточка достаётся по ID, но только при наличии API-ключа. Тип из
 /// адреса сохраняется: movie и tv — разные пространства ID.
 fn extract_tmdb_link(query: &str) -> Option<(String, String)> {
+    // /movie/ и /tv/ встречаются на любых сайтах: точная карточка TMDB
+    // только если ссылка ведёт на домен каталога.
+    if !query.to_ascii_lowercase().contains("themoviedb.org") {
+        return None;
+    }
     for kind in ["movie", "tv"] {
         let marker = format!("/{kind}/");
         if let Some(pos) = query.find(&marker) {
@@ -992,6 +1090,9 @@ fn extract_tmdb_link(query: &str) -> Option<(String, String)> {
 /// Ссылка Open Library: openlibrary.org/works/OL123456W.
 /// Ключ работы используется как ID карточки книги.
 fn extract_openlibrary_link(query: &str) -> Option<String> {
+    if !query.to_ascii_lowercase().contains("openlibrary.org") {
+        return None;
+    }
     let pos = query.find("/works/")?;
     let key: String = query[pos + "/works/".len()..]
         .chars()
@@ -1572,6 +1673,26 @@ pub fn validate_query(query: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
+/// Валидация поискового запроса с поправкой на ссылки: адрес страницы
+/// бывает длиннее текстового запроса, поэтому для ссылок лимит — 600
+/// символов. Проверка самого адреса (схема, порт, SSRF) выполняется в
+/// urlmeta при открытии страницы.
+pub fn validate_query_for_search(query: &str) -> Result<std::borrow::Cow<'_, str>> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err(MyShelfError::Validation("Пустой поисковый запрос".into()));
+    }
+    if looks_like_url_input(trimmed) {
+        if trimmed.chars().count() > 600 {
+            return Err(MyShelfError::Validation(
+                "Ссылка длиннее 600 символов".into(),
+            ));
+        }
+        return Ok(std::borrow::Cow::Borrowed(trimmed));
+    }
+    validate_query(trimmed).map(std::borrow::Cow::Borrowed)
+}
+
 #[cfg(feature = "network")]
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
@@ -1900,6 +2021,22 @@ mod tests {
             Some(("manga".to_string(), "2".to_string()))
         );
         assert_eq!(extract_mal_link("обычный запрос"), None);
+        // Маркер пути без домена каталога — не ссылка каталога: путь /app/
+        // или /movie/ бывает у любых сайтов и уходит в универсальный импорт.
+        assert_eq!(
+            extract_steam_app_id("https://site.example/app/620/buy"),
+            None
+        );
+        assert_eq!(
+            extract_steam_app_id("https://store.steampowered.com/app/620/Portal2/"),
+            Some("620".into())
+        );
+        assert_eq!(extract_tmdb_link("https://site.example/movie/123"), None);
+        assert_eq!(extract_mal_link("https://site.example/anime/16498"), None);
+        assert_eq!(
+            extract_openlibrary_link("https://site.example/works/OL123W"),
+            None
+        );
         assert_eq!(
             extract_tmdb_link("themoviedb.org/movie/438631"),
             Some(("movie".to_string(), "438631".to_string()))
@@ -1919,6 +2056,13 @@ mod tests {
             Some("/works/OL12345W".to_string())
         );
         assert_eq!(extract_openlibrary_link("openlibrary.org/books"), None);
+        // «tt» внутри «https» не должен ломать IMDb-ссылку (регрессия).
+        assert_eq!(
+            extract_imdb_id("https://www.imdb.com/title/tt1340988/"),
+            Some("tt1340988".to_string())
+        );
+        assert_eq!(extract_imdb_id("tt0111161"), Some("tt0111161".to_string()));
+        assert_eq!(extract_imdb_id("tt123"), None);
     }
 
     #[test]
@@ -2131,6 +2275,7 @@ mod tests {
             tmdb_key: None,
             urls: CatalogUrls::default(),
             cover_cache_dir: Some(dir.path().join("cover_cache")),
+            ..Default::default()
         };
         let repo = crate::repository::Repository::open_in_memory().unwrap();
         let item = create_item_with_cover_sync(&repo, &config, &found, None).unwrap();

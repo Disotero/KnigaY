@@ -338,7 +338,9 @@ async fn search_catalog(
     request_id: Option<u64>,
 ) -> Result<Vec<CatalogItem>> {
     let request_id = request_id.unwrap_or_default();
-    let query = catalog::validate_query(&query)?.to_string();
+    // Ссылки длиннее обычного текстового запроса: лимит 120 символов
+    // применён только к названиям (проверка адреса — в urlmeta).
+    let query = catalog::validate_query_for_search(&query)?.into_owned();
 
     // Кеш читается по каждому провайдеру отдельно. Провайдеры, чьи
     // результаты уже в кеше, не опрашиваются по сети повторно; кеш

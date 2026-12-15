@@ -17,6 +17,8 @@ pub mod migrations;
 pub mod recommendations;
 pub mod repository;
 pub mod tags;
+#[cfg(feature = "network")]
+pub mod urlmeta;
 
 #[cfg(test)]
 pub mod test_support {
