@@ -1,4 +1,6 @@
-# <img width="34" height="34" alt="KnigaY" src="https://raw.githubusercontent.com/Disotero/KnigaY/main/src-tauri/icons/knigay.png">  KnigaY
+# KnigaY
+
+![KnigaY](src-tauri/icons/knigay.png)
 
 **Локальная личная библиотека: фильмы, сериалы, аниме, манга, книги, видео и игры — с личным советником на вечер.**
 
