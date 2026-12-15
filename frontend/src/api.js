@@ -1094,19 +1094,23 @@ export function errorMessage(err, fallback = "Не удалось выполни
 
 // Разбор вставленной ссылки на произведение (жалоба №6: «нужно
 // возможность вставить ссылку и чтобы понял, что это за произведение»).
-// В Tauri-режиме ссылка уходит в backend целиком: там работают точные
-// запросы по ID (IMDb, Steam, MyAnimeList, TMDB с ключом, Open Library).
-// В браузерном preview карточку достаём сами через публичные API —
-// они разрешают CORS; Steam API из браузера недоступен.
+// В Tauri-режиме ссылка уходит в backend целиком: точные запросы по ID
+// работают для IMDb/Steam/MyAnimeList/TMDB/Open Library, а любая другая
+// ссылка открывается самим Rust-бэкендом — из HTML достаются Open Graph,
+// JSON-LD и <title>, затем по названию ищутся кандидаты (см. urlmeta.rs).
+// В браузерном preview карточку известных каталогов достаём сами через
+// публичные CORS-API; произвольные сайты из preview не открываются —
+// это честное ограничение, а не демо-заглушка.
 export function parseCatalogLink(raw) {
   const text = String(raw || "").trim();
-  // Домен узнаём и с протоколом, и без него («myanimelist.net/anime/…»).
   if (
     !/(themoviedb\.org|myanimelist\.net|imdb\.com|steampowered\.com|openlibrary\.org)/i.test(
       text,
     )
   )
-    return null;
+    return /^(https?:\/\/|www\.|[a-z][a-z0-9+.-]*:\/\/)/i.test(text)
+      ? { kind: "unsupported", id: null, url: text }
+      : null;
   let match;
   if ((match = /themoviedb\.org\/(movie|tv)\/(\d+)/i.exec(text)))
     return { kind: "tmdb", id: match[2], url: text };
@@ -1140,6 +1144,10 @@ async function fetchJson(url) {
 
 // Точная карточка по ссылке (только для браузерного preview).
 async function resolveDemoLink(link) {
+  if (link.kind === "unsupported")
+    throw new Error(
+      "Импорт произвольных ссылок работает в приложении KnigaY — там страницу скачивает Rust-бэкенд с проверкой адресов. В браузерном preview доступны ссылки IMDb, TMDB, Steam, MyAnimeList и Open Library, либо поиск по названию.",
+    );
   if (link.kind === "imdb") {
     // Спрашиваем оба типа: Cinemeta иногда отзывается на ID сериала
     // фантомной карточкой фильма, а на ID фильма — пустым meta.

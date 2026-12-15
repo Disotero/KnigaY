@@ -19,6 +19,7 @@ use myshelf_core::catalog::{
 };
 use myshelf_core::dto::{CatalogItem, ItemPayload};
 use myshelf_core::repository::Repository;
+use myshelf_core::urlmeta::UrlGuard;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -196,6 +197,7 @@ async fn slow_provider_does_not_block_fast_ones() {
         tmdb_key: None, // без ключа TMDB не опрашивается
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let first_seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&first_seen);
@@ -258,6 +260,7 @@ async fn single_provider_failure_keeps_other_results() {
         tmdb_key: None,
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let results = search_catalog_remote(&config, "титаны", Some("anime"), |_| async {}).await;
     match results {
@@ -288,6 +291,7 @@ async fn direct_mal_link_returns_exact_card_from_jikan() {
         tmdb_key: None,
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let results = search_catalog_remote(
         &config,
@@ -339,6 +343,7 @@ async fn direct_tmdb_link_prefers_type_from_url() {
         tmdb_key: Some("test-key".into()),
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let results = search_catalog_remote(
         &config,
@@ -363,6 +368,7 @@ async fn total_network_failure_returns_friendly_error() {
         tmdb_key: None,
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let err = search_catalog_remote(&config, "дюна", None, |_| async {})
         .await
@@ -406,6 +412,7 @@ async fn steam_search_falls_back_to_basic_when_details_fail() {
         tmdb_key: None,
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let results = search_catalog_remote(&config, "portal", Some("game"), |_| async {})
         .await
@@ -504,6 +511,9 @@ async fn cover_validation_rejects_html_and_accepts_real_image() {
         tmdb_key: None,
         urls: server.urls(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
+        // Обложки качаются с mock-сервера на 127.0.0.1: боевой SSRF-фильтр
+        // внутренние адреса запрещает, поэтому тест работает с allow-list.
+        url_guard: UrlGuard::allow_hosts(vec![format!("127.0.0.1:{}", server.port)]),
     };
 
     // HTML под видом обложки — None, файла на диске нет.
@@ -548,6 +558,9 @@ async fn cover_404_is_not_cached_as_file() {
         tmdb_key: None,
         urls: server.urls(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
+        // Обложки качаются с mock-сервера на 127.0.0.1: боевой SSRF-фильтр
+        // внутренние адреса запрещает, поэтому тест работает с allow-list.
+        url_guard: UrlGuard::allow_hosts(vec![format!("127.0.0.1:{}", server.port)]),
     };
     let url = format!("http://127.0.0.1:{}/covers/b/id/123-L.jpg", server.port);
     let result = cache_cover(&config, "item3", &url).await.unwrap();
@@ -618,6 +631,7 @@ async fn streaming_batches_arrive_incrementally() {
         tmdb_key: None,
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let order: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&order);
@@ -670,6 +684,7 @@ async fn tmdb_search_uses_key_when_present() {
         tmdb_key: Some("test-key".into()),
         urls: server.urls(),
         cover_cache_dir: None,
+        ..Default::default()
     };
     let results = search_catalog_remote(&config, "дюна", Some("movie"), |_| async {})
         .await

@@ -18,6 +18,9 @@ const PROVIDER_LABELS = {
   jikan: "Аниме и манга · MyAnimeList",
   openlibrary: "Книги · Open Library",
   steam: "Игры · Steam",
+  // Кандидат из метаданных произвольной страницы: бэкенд открыл ссылку,
+  // извлёк og:title/JSON-LD и предложил карточку для проверки.
+  web: "Из ссылки · метаданные страницы",
   demo: "Демо-каталог",
 };
 function providerLabel(provider) {
@@ -462,7 +465,7 @@ async function renderHome() {
     )
     .join(
       "",
-    )}</div><div class="mood-row"><span class="mood-label">Настроение</span>${[
+    )}</div><div class="mood-control"><span class="mood-label">Настроение</span><div class="mood-options">${[
     ["any", "Любое"],
     ["light", "Лёгкое"],
     ["intense", "Захватывающее"],
@@ -473,7 +476,7 @@ async function renderHome() {
       ([v, l]) =>
         `<button class="mood-chip ${state.mood === v ? "active" : ""}" data-action="mood" data-value="${v}">${l}</button>`,
     )
-    .join("")}</div></section>
+    .join("")}</div></div></section>
   ${sectionHead("Подобрали для тебя", "refresh-recs", "По жанрам, времени и твоим действиям")}
   ${horizontalCards(otherRecs, "Пока нечего рекомендовать")}
   ${state.seasonal?.active ? renderAdvent(state.seasonal) : ""}
@@ -657,7 +660,7 @@ function renderProfile() {
   <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div></div>
   <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
   <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.1 · данные хранятся локально</div>`;
+  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.2.5 · данные хранятся локально</div>`;
 }
 
 function openModal(html) {
@@ -740,7 +743,7 @@ function catalogResultsMarkup() {
   if (state.catalogQuery.trim().length >= 2) {
     return '<div class="catalog-status">Ничего не найдено. Попробуй другое название — или добавь вручную, книга/тайтл может просто не быть в каталоге.</div>';
   }
-  return '<div class="catalog-status">Начни вводить название — KnigaY сама поищет фильм, сериал, аниме, мангу, книгу или игру. Можно вставить ссылку IMDb, Steam, MyAnimeList или Open Library.</div>';
+  return '<div class="catalog-status">Начни вводить название — KnigaY сама поищет фильм, сериал, аниме, мангу, книгу или игру. Можно вставить ссылку IMDb, Steam, MyAnimeList, Open Library — или ссылку на любую страницу фильма, книги или игры: KnigaY откроет её в бэкенде и сама найдёт название.</div>';
 }
 // Релевантность выдачи: точное совпадение → совпадение с начала
 // названия → все слова запроса в названии → хотя бы одно слово →
@@ -880,7 +883,7 @@ function renderAddModal() {
   const catalog =
     '<form id="catalog-search-form"><div class="catalog-search-form"><div class="field"><label for="catalog-query">Название или ссылка</label><input id="catalog-query" name="query" value="' +
     esc(state.catalogQuery) +
-    '" placeholder="Название или ссылка IMDb / Steam / MyAnimeList…" autocomplete="off" autofocus></div>' +
+    '" placeholder="Название, ссылка IMDb / Steam / MyAnimeList… или страница произведения" autocomplete="off" autofocus></div>' +
     typeChips +
     '</div><div class="catalog-results">' +
     resultCards +
@@ -1012,6 +1015,20 @@ async function handleClick(e) {
     } else if (action === "catalog-add") {
       const found = state.catalogResults[Number(button.dataset.index)];
       if (!found) return;
+      // Кандидат из метаданных произвольной страницы: сначала форма
+      // предзаполнения — тип/год с обычного сайта угадываются, и
+      // пользователь подтверждает их перед добавлением в библиотеку.
+      if (found.provider === "web") {
+        state.draft = {
+          ...found,
+          status: "want",
+          priority: 2,
+          _fromCatalog: true,
+        };
+        state.modalTab = "manual";
+        renderAddModal();
+        return;
+      }
       // Сериалы и аниме открывают форму с полем «Сезон»: пользователь может
       // сразу указать, с какого сезона начинает смотреть (жалоба №8/№9 —
       // «хочу добавить 3 сезон и чтобы он сразу был 3»), а не добавлять

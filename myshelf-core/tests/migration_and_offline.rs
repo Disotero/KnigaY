@@ -86,6 +86,7 @@ fn offline_addition_works_without_catalog() {
         tmdb_key: None,
         urls: CatalogUrls::default(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
+        ..Default::default()
     };
     let repo = Repository::open_in_memory().unwrap();
 
@@ -248,6 +249,7 @@ fn cover_cache_rejects_non_http_as_noop() {
         tmdb_key: None,
         urls: CatalogUrls::default(),
         cover_cache_dir: Some(dir.path().join("cover_cache")),
+        ..Default::default()
     };
     let item = Repository::open_in_memory().unwrap();
     let _ = item; // директория кеша не обязана существовать до вызова
