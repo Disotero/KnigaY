@@ -3,16 +3,14 @@
 
 Канонический исходник иконки — только src-tauri/icons/knigay.png
 (256×256 RGBA; он же используется в README и во фронтенде). ICO собирается
-из настоящих изображений всех размеров 16–256:
-
-- кадры 16/24/32/48/64 — классический 32-битный BMP (DIB с альфа-каналом
-  и AND-маской): их умеет читать любой рендер Windows, включая GDI
-  (System.Drawing.Icon, старые диалоги, списки ARP);
-- кадры 128/256 — PNG-записи (как рекомендовано Microsoft и как их
-  отрисовывает проводник/панель задач).
+из настоящих изображений всех размеров 16–256 в виде классических
+32-битных BMP-кадров (DIB с альфа-каналом и AND-маской). Такой формат
+читает любой рендер Windows — GDI, проводник, панель задач, списки
+«Установка и удаление программ»; PNG-записи в ICO не используются,
+потому что часть GDI-рендеров Windows декодирует их с артефактами.
 
 CI проверяет структуру файла (шаг «Validate Windows app icon structure»)
-и не пересобирает иконку.
+и GDI-отрисовку 32px и 256px; сам файл не пересобирается.
 
 Запуск: python tools/make_ico.py
 """
@@ -24,16 +22,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "src-tauri" / "icons" / "knigay.png"
 TARGET = ROOT / "src-tauri" / "icons" / "icon.ico"
-PNG_SIZES = {128, 256}
 SIZES = [16, 24, 32, 48, 64, 128, 256]
-
-
-def png_entry(image: Image.Image) -> bytes:
-    import io
-
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
 
 
 def bmp_entry(image: Image.Image) -> bytes:
@@ -73,18 +62,14 @@ def main() -> None:
     if source.size != (256, 256):
         raise SystemExit(f"канонический исходник должен быть 256x256, получено {source.size}")
 
-    images = []
-    for size in SIZES:
-        resized = source.resize((size, size), Image.LANCZOS)
-        data = png_entry(resized) if size in PNG_SIZES else bmp_entry(resized)
-        images.append((size, data))
+    frames = [(size, bmp_entry(source.resize((size, size), Image.LANCZOS))) for size in SIZES]
 
     # Сборка ICO: каталог 6 + 16 байт на запись + данные подряд.
-    header = struct.pack("<HHH", 0, 1, len(images))
-    offset = 6 + 16 * len(images)
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
     directory = b""
     body = b""
-    for size, data in images:
+    for size, data in frames:
         width_byte = 0 if size == 256 else size
         directory += struct.pack(
             "<BBBBHHII", width_byte, width_byte, 0, 0, 1, 32, len(data), offset
