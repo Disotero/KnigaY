@@ -1,6 +1,4 @@
-# KnigaY
-
-![KnigaY](src-tauri/icons/knigay.png)
+<h1><img src="src-tauri/icons/knigay.png" width="36" height="36" alt="" /> KnigaY</h1>
 
 **Локальная личная библиотека: фильмы, сериалы, аниме, манга, книги, видео и игры — с личным советником на вечер.**
 
