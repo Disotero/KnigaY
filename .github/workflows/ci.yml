@@ -11,7 +11,7 @@ on:
       release_tag:
         description: "Existing GitHub Release tag to upload installers to (e.g. v1.0.0)"
         required: false
-        default: "v1.2.6"
+        default: "v1.2.7"
 
 permissions:
   contents: write
@@ -74,11 +74,11 @@ jobs:
             }
           }
           $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
-          if ($config.productName -ne "KnigaY" -or $config.version -ne "1.2.6" -or $config.app.windows[0].title -ne "KnigaY") {
-            throw "Tauri app name or version is not KnigaY 1.2.6."
+          if ($config.productName -ne "KnigaY" -or $config.version -ne "1.2.7" -or $config.app.windows[0].title -ne "KnigaY") {
+            throw "Tauri app name or version is not KnigaY 1.2.7."
           }
           $package = Get-Content "frontend/package.json" -Raw | ConvertFrom-Json
-          if ($package.name -ne "knigay-frontend" -or $package.version -ne "1.2.6") {
+          if ($package.name -ne "knigay-frontend" -or $package.version -ne "1.2.7") {
             throw "Frontend package name or version is incorrect."
           }
 
@@ -115,9 +115,9 @@ jobs:
       # Иконка не пересобирается в CI (никаких GetHicon на лету): icon.ico
       # коммитится в репозиторий и сгенерирован из канонического
       # src-tauri/icons/knigay.png скриптом tools/make_ico.py. CI проверяет
-      # реальную структуру: 7 размеров 16–256, кадры 16–64 — классический
-      # 32-битный BMP (его читает любой GDI-рендер), 128/256 — PNG-записи.
-      # Финальная проверка — GDI-отрисовка: именно её использует Windows.
+      # реальную структуру: 7 размеров 16–256, все кадры — классический
+      # 32-битный BMP (его читает любой GDI-рендер Windows), и контрольную
+      # GDI-отрисовку: именно её использует Windows.
       - name: Validate Windows app icon structure
         shell: pwsh
         run: |
@@ -133,7 +133,6 @@ jobs:
           try {
             if ($canonical.Width -ne 256 -or $canonical.Height -ne 256) { throw "Canonical source knigay.png must be 256x256, got $($canonical.Width)x$($canonical.Height)." }
           } finally { $canonical.Dispose() }
-          $pngSignature = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
           $seen = @()
           $offset = 6
           for ($i = 0; $i -lt $count; $i++) {
@@ -146,34 +145,20 @@ jobs:
             if ($side -ne $sideFromHeight) { throw "icon entry $i declares ${side}x${sideFromHeight}." }
             if ($seen -contains $side) { throw "icon.ico contains duplicate size $side." }
             if ($expectedSizes -notcontains $side) { throw "unexpected icon size $side." }
-            if ($side -ge 128) {
-              for ($b = 0; $b -lt 8; $b++) {
-                if ($bytes[$dataOffset + $b] -ne $pngSignature[$b]) { throw "icon entry ${side}x${side} is not stored as PNG." }
-              }
-              $memory = New-Object System.IO.MemoryStream (,$bytes[$dataOffset..($dataOffset + $size - 1)])
-              try {
-                $image = [System.Drawing.Image]::FromStream($memory)
-                try {
-                  if ($image.Width -ne $side -or $image.Height -ne $side) { throw "icon entry declares ${side}x${side} but decodes to $($image.Width)x$($image.Height)." }
-                  if ("$($image.PixelFormat)" -notmatch "Argb") { throw "icon entry ${side}x${side} has no alpha channel ($($image.PixelFormat))." }
-                } finally { $image.Dispose() }
-              } finally { $memory.Dispose() }
-            } else {
-              # Классический BMP-кадр: BITMAPINFOHEADER 40 байт, 32 бита
-              # на пиксель, высота = 2×side (XOR + AND-маска).
-              $biSize = [BitConverter]::ToUInt32($bytes, $dataOffset)
-              $biWidth = [BitConverter]::ToInt32($bytes, $dataOffset + 4)
-              $biHeight = [BitConverter]::ToInt32($bytes, $dataOffset + 8)
-              $biPlanes = [BitConverter]::ToUInt16($bytes, $dataOffset + 12)
-              $biBitCount = [BitConverter]::ToUInt16($bytes, $dataOffset + 14)
-              if ($biSize -ne 40) { throw "icon entry ${side}x${side} is not a BITMAPINFOHEADER (biSize=$biSize)." }
-              if ($biWidth -ne $side) { throw "icon entry ${side}x${side}: biWidth=$biWidth." }
-              if ($biHeight -ne $side * 2) { throw "icon entry ${side}x${side}: biHeight=$biHeight (expected $($side * 2))." }
-              if ($biPlanes -ne 1 -or $biBitCount -ne 32) { throw "icon entry ${side}x${side}: planes=$biPlanes, bpp=$biBitCount (expected 1/32)." }
-              $maskRow = [math]::Ceiling($side / 32) * 4
-              $expected = 40 + $side * $side * 4 + $maskRow * $side
-              if ($size -ne $expected) { throw "icon entry ${side}x${side}: BMP frame size $size (expected $expected)." }
-            }
+            # Классический BMP-кадр: BITMAPINFOHEADER 40 байт, 32 бита
+            # на пиксель, высота = 2×side (XOR + AND-маска).
+            $biSize = [BitConverter]::ToUInt32($bytes, $dataOffset)
+            $biWidth = [BitConverter]::ToInt32($bytes, $dataOffset + 4)
+            $biHeight = [BitConverter]::ToInt32($bytes, $dataOffset + 8)
+            $biPlanes = [BitConverter]::ToUInt16($bytes, $dataOffset + 12)
+            $biBitCount = [BitConverter]::ToUInt16($bytes, $dataOffset + 14)
+            if ($biSize -ne 40) { throw "icon entry ${side}x${side} is not a BITMAPINFOHEADER (biSize=$biSize)." }
+            if ($biWidth -ne $side) { throw "icon entry ${side}x${side}: biWidth=$biWidth." }
+            if ($biHeight -ne $side * 2) { throw "icon entry ${side}x${side}: biHeight=$biHeight (expected $($side * 2))." }
+            if ($biPlanes -ne 1 -or $biBitCount -ne 32) { throw "icon entry ${side}x${side}: planes=$biPlanes, bpp=$biBitCount (expected 1/32)." }
+            $maskRow = [math]::Ceiling($side / 32) * 4
+            $expected = 40 + $side * $side * 4 + $maskRow * $side
+            if ($size -ne $expected) { throw "icon entry ${side}x${side}: BMP frame size $size (expected $expected)." }
             $seen += $side
             $offset += 16
           }
@@ -183,7 +168,11 @@ jobs:
           try {
             if ($gdi.Width -ne 32 -or $gdi.Height -ne 32) { throw "GDI cannot load icon.ico at 32px." }
           } finally { $gdi.Dispose() }
-          Write-Host "icon.ico OK: sizes $($seen -join ', '), BMP frames 16-64, PNG 128/256, GDI renders 32px."
+          $gdiLarge = New-Object System.Drawing.Icon("src-tauri/icons/icon.ico", 128, 128)
+          try {
+            if ($gdiLarge.Width -ne 128 -or $gdiLarge.Height -ne 128) { throw "GDI cannot load icon.ico at 128px." }
+          } finally { $gdiLarge.Dispose() }
+          Write-Host "icon.ico OK: sizes $($seen -join ', '), all BMP frames, GDI renders 32px and 128px."
 
       - name: Build Tauri app
         run: npx --yes "@tauri-apps/cli@^2" build
@@ -197,7 +186,7 @@ jobs:
           if (-not $files) {
             throw "Tauri build completed but no .exe or .msi installers were found."
           }
-          $expectedPrefix = "KnigaY_1.2.6_"
+          $expectedPrefix = "KnigaY_1.2.7_"
           $wrongNames = $files | Where-Object { -not $_.Name.StartsWith($expectedPrefix, [StringComparison]::OrdinalIgnoreCase) }
           if ($wrongNames) {
             throw "Installer filename must start with $expectedPrefix. Actual: $($wrongNames.Name -join ', ')"
@@ -207,42 +196,42 @@ jobs:
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: KnigaY-installers-v1.2.6
+          name: KnigaY-installers-v1.2.7
           path: |
             target/release/bundle/**/*.exe
             target/release/bundle/**/*.msi
           if-no-files-found: error
           retention-days: 30
 
-      # One-shot main push marker publishes the v1.2.6 release from the merged main branch.
-      - name: Remove stale assets from v1.2.6 release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-v1.2.6]')
+      # One-shot main push marker publishes the v1.2.7 release from the merged main branch.
+      - name: Remove stale assets from v1.2.7 release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-v1.2.7]')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $releaseJson = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v1.2.6" 2>$null
+          $releaseJson = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v1.2.7" 2>$null
           if ($LASTEXITCODE -eq 0) {
             $release = $releaseJson | ConvertFrom-Json
-            $staleAssets = @($release.assets | Where-Object { -not $_.name.StartsWith("KnigaY_1.2.6_", [StringComparison]::OrdinalIgnoreCase) })
+            $staleAssets = @($release.assets | Where-Object { -not $_.name.StartsWith("KnigaY_1.2.7_", [StringComparison]::OrdinalIgnoreCase) })
             foreach ($asset in $staleAssets) {
               Write-Host "Removing stale release asset: $($asset.name)"
               gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset.id)"
               if ($LASTEXITCODE -ne 0) { throw "Failed to remove stale asset $($asset.name)" }
             }
           } else {
-            Write-Host "Release v1.2.6 does not exist yet; creating it now."
-            gh api --method POST "repos/$env:GITHUB_REPOSITORY/releases" -f tag_name="v1.2.6" -f target_commitish="main" -f name="KnigaY 1.2.6" -f body="KnigaY 1.2.6 — Windows installer release." -F draft=false -F prerelease=false
-            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release v1.2.6" }
+            Write-Host "Release v1.2.7 does not exist yet; creating it now."
+            gh api --method POST "repos/$env:GITHUB_REPOSITORY/releases" -f tag_name="v1.2.7" -f target_commitish="main" -f name="KnigaY 1.2.7" -f body="KnigaY 1.2.7 — Windows installer release." -F draft=false -F prerelease=false
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release v1.2.7" }
           }
           $global:LASTEXITCODE = 0
 
       # Tag pushes, manual dispatches and the one-shot main marker can publish installers.
       - name: Publish installers to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-v1.2.6]'))
+        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-v1.2.7]'))
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ inputs.release_tag || (github.ref == 'refs/heads/main' && 'v1.2.6') || github.ref_name }}
+          tag_name: ${{ inputs.release_tag || (github.ref == 'refs/heads/main' && 'v1.2.7') || github.ref_name }}
           files: |
             target/release/bundle/**/*.exe
             target/release/bundle/**/*.msi

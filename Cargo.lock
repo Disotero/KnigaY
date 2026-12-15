@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "myshelf-app"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "chrono",
  "myshelf-core",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "myshelf-core"
-version = "1.2.6"
+version = "1.2.7"
 dependencies = [
  "chrono",
  "reqwest 0.12.28",
