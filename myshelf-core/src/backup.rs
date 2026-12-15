@@ -571,6 +571,22 @@ fn insert_action_tx(tx: &rusqlite::Transaction<'_>, action: &UserAction) -> Resu
 
 #[cfg(test)]
 pub mod tests {
+    #[test]
+    fn cover_base64_round_trip() {
+        for bytes in [b"".as_slice(), b"a", b"ab", b"abc", b"cover image bytes"] {
+            let encoded = base64_encode(bytes);
+            assert_eq!(base64_decode(&encoded).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn backup_schema_accepts_legacy_without_cover_images() {
+        let json = r#"{"version":2,"app":"MyShelf","items":[],"preferences":{},"actions":[]}"#;
+        let parsed: Backup = serde_json::from_str(json).unwrap();
+        assert!(parsed.cover_images.is_empty());
+    }
+
+    
     use super::*;
     use crate::dto::ItemPayload;
     use crate::repository::tests::repo_with;
