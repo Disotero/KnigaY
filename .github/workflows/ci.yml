@@ -112,26 +112,54 @@ jobs:
             Remove-Item -LiteralPath $bundlePath -Recurse -Force
           }
 
-      - name: Regenerate Windows app icon from canonical PNG
+      # Иконка не пересобирается в CI (никаких GetHicon на лету): icon.ico
+      # коммитится в репозиторий и сгенерирован из канонического
+      # src-tauri/icons/knigay.png скриптом tools/make_ico.py. CI проверяет
+      # реальную структуру: 7 размеров 16–256, PNG-записи с альфа-каналом.
+      - name: Validate Windows app icon structure
         shell: pwsh
         run: |
+          $bytes = [System.IO.File]::ReadAllBytes("src-tauri/icons/icon.ico")
+          $reserved = [BitConverter]::ToUInt16($bytes, 0)
+          $type = [BitConverter]::ToUInt16($bytes, 2)
+          $count = [BitConverter]::ToUInt16($bytes, 4)
+          if ($reserved -ne 0 -or $type -ne 1) { throw "icon.ico is not a valid ICO (reserved=$reserved, type=$type)." }
+          $expectedSizes = 16, 24, 32, 48, 64, 128, 256
+          if ($count -ne $expectedSizes.Count) { throw "icon.ico must contain $($expectedSizes.Count) images (16..256), found $count." }
           Add-Type -AssemblyName System.Drawing
-          $source = [System.Drawing.Bitmap]::FromFile("src-tauri/icons/knigay.png")
+          $canonical = [System.Drawing.Image]::FromFile("src-tauri/icons/knigay.png")
           try {
-            $bitmap = New-Object System.Drawing.Bitmap($source, 256, 256)
+            if ($canonical.Width -ne 256 -or $canonical.Height -ne 256) { throw "Canonical source knigay.png must be 256x256, got $($canonical.Width)x$($canonical.Height)." }
+          } finally { $canonical.Dispose() }
+          $seen = @()
+          $offset = 6
+          for ($i = 0; $i -lt $count; $i++) {
+            $widthByte = $bytes[$offset]
+            $heightByte = $bytes[$offset + 1]
+            $size = [BitConverter]::ToUInt32($bytes, $offset + 8)
+            $dataOffset = [BitConverter]::ToUInt32($bytes, $offset + 12)
+            $side = if ($widthByte -eq 0) { 256 } else { $widthByte }
+            $sideFromHeight = if ($heightByte -eq 0) { 256 } else { $heightByte }
+            if ($side -ne $sideFromHeight) { throw "icon entry $i declares ${side}x${sideFromHeight}." }
+            if ($seen -contains $side) { throw "icon.ico contains duplicate size $side." }
+            if ($expectedSizes -notcontains $side) { throw "unexpected icon size $side." }
+            $pngSignature = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            for ($b = 0; $b -lt 8; $b++) {
+              if ($bytes[$dataOffset + $b] -ne $pngSignature[$b]) { throw "icon entry ${side}x${side} is not stored as PNG." }
+            }
+            $memory = New-Object System.IO.MemoryStream (,$bytes[$dataOffset..($dataOffset + $size - 1)])
             try {
-              $handle = $bitmap.GetHicon()
+              $image = [System.Drawing.Image]::FromStream($memory)
               try {
-                $icon = [System.Drawing.Icon]::FromHandle($handle)
-                $stream = [System.IO.File]::Create("src-tauri/icons/icon.ico")
-                try { $icon.Save($stream) } finally { $stream.Dispose() }
-              } finally {
-                Add-Type -Namespace Win32 -Name NativeIcon -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool DestroyIcon(System.IntPtr hIcon);'
-                [Win32.NativeIcon]::DestroyIcon($handle) | Out-Null
-              }
-            } finally { $bitmap.Dispose() }
-          } finally { $source.Dispose() }
-          if ((Get-Item "src-tauri/icons/icon.ico").Length -lt 1024) { throw "Generated ICO is unexpectedly small." }
+                if ($image.Width -ne $side -or $image.Height -ne $side) { throw "icon entry declares ${side}x${side} but decodes to $($image.Width)x$($image.Height)." }
+                if ("$($image.PixelFormat)" -notmatch "Argb") { throw "icon entry ${side}x${side} has no alpha channel ($($image.PixelFormat))." }
+              } finally { $image.Dispose() }
+            } finally { $memory.Dispose() }
+            $seen += $side
+            $offset += 16
+          }
+          if ($offset -gt $bytes.Length) { throw "icon.ico directory entries exceed file size." }
+          Write-Host "icon.ico OK: sizes $($seen -join ', '), alpha present, built from canonical 256x256 PNG."
 
       - name: Build Tauri app
         run: npx --yes "@tauri-apps/cli@^2" build
