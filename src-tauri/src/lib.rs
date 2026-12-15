@@ -677,6 +677,15 @@ pub fn run() {
                 repo: Mutex::new(repository),
                 config: Mutex::new(config),
             });
+
+            // Явно назначаем окну иконку из bundle-конфигурации.
+            // Это покрывает runtime-иконку окна/панели задач Windows,
+            // а не только иконку установщика и ярлыка.
+            if let (Some(window), Some(icon)) =
+                (app.get_webview_window("main"), app.default_window_icon())
+            {
+                window.set_icon(icon.clone())?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
