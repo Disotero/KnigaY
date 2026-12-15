@@ -95,17 +95,28 @@ pub struct BackupUserEvent {
 impl Repository {
     /// Экспорт: произведения, настройки, история действий, событийные календари.
     pub fn export_backup(&self) -> Result<String> {
-        let mut items = self.list_items(&crate::dto::ItemFilters::default())?;
+        let items = self.list_items(&crate::dto::ItemFilters::default())?;
         let mut cover_images = Vec::new();
         if let Some(db_path) = self.conn().path() {
             if let Some(app_dir) = PathBuf::from(db_path).parent() {
                 let cache_dir = app_dir.join("cover_cache");
                 for item in &items {
-                    let Some(raw_path) = item.cover.as_deref() else { continue };
+                    let Some(raw_path) = item.cover.as_deref() else {
+                        continue;
+                    };
                     let path = PathBuf::from(raw_path);
-                    if !path.starts_with(&cache_dir) || !path.is_file() { continue; }
-                    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-                    let bytes = std::fs::read(&path)?;
+                    if !path.starts_with(&cache_dir) || !path.is_file() {
+                        continue;
+                    }
+                    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    // Нечитаемый файл не должен ронять весь экспорт:
+                    // произведение сохранится, обложка останется прежней.
+                    let bytes = match std::fs::read(&path) {
+                        Ok(bytes) => bytes,
+                        Err(_) => continue,
+                    };
                     cover_images.push(BackupCover {
                         item_id: item.id.clone(),
                         file_name: file_name.to_string(),
@@ -212,30 +223,64 @@ impl Repository {
         let mut backup: Backup = parse_backup(json_text)?;
         validate_backup(&backup)?;
 
-        // Восстанавливаем изображения в локальный кеш рядом с БД. Имя файла
-        // берётся только как basename, чтобы JSON не мог записать файл вне кеша.
+        // Восстанавливаем изображения в локальный кеш рядом с БД. Сначала
+        // проверяется вся копия (имена — только basename, размер, base64),
+        // затем пишутся файлы, затем начинается транзакция БД: ошибка на
+        // любом шаге не оставляет ни частичной записи файлов, ни изменений
+        // в базе. JSON не может записать файл вне кеша.
         if !backup.cover_images.is_empty() {
             let db_path = self.conn().path().ok_or_else(|| {
                 MyShelfError::BackupCorrupted("невозможно определить папку для обложек".into())
             })?;
-            let app_dir = PathBuf::from(db_path).parent().map(PathBuf::from).ok_or_else(|| {
-                MyShelfError::BackupCorrupted("невозможно определить папку данных".into())
-            })?;
+            let app_dir = PathBuf::from(db_path)
+                .parent()
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    MyShelfError::BackupCorrupted("невозможно определить папку данных".into())
+                })?;
             let cache_dir = app_dir.join("cover_cache");
-            std::fs::create_dir_all(&cache_dir)?;
+            let mut decoded: Vec<(&BackupCover, Vec<u8>)> = Vec::new();
             for cover in &backup.cover_images {
+                // Записи без соответствующего произведения не восстанавливаем.
+                if !backup.items.iter().any(|item| item.id == cover.item_id) {
+                    continue;
+                }
                 let name = PathBuf::from(&cover.file_name);
                 if name.file_name().and_then(|n| n.to_str()) != Some(cover.file_name.as_str()) {
-                    return Err(MyShelfError::BackupCorrupted("недопустимое имя файла обложки".into()));
+                    return Err(MyShelfError::BackupCorrupted(
+                        "недопустимое имя файла обложки".into(),
+                    ));
                 }
                 let bytes = base64_decode(&cover.data_base64)?;
                 if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
-                    return Err(MyShelfError::BackupCorrupted("недопустимый размер файла обложки".into()));
+                    return Err(MyShelfError::BackupCorrupted(
+                        "недопустимый размер файла обложки".into(),
+                    ));
                 }
-                let target = cache_dir.join(&cover.file_name);
-                std::fs::write(&target, bytes)?;
-                if let Some(item) = backup.items.iter_mut().find(|item| item.id == cover.item_id) {
-                    item.cover = Some(target.to_string_lossy().into_owned());
+                decoded.push((cover, bytes));
+            }
+            std::fs::create_dir_all(&cache_dir)?;
+            let mut written: Vec<PathBuf> = Vec::new();
+            let mut paths_by_item: Vec<(String, String)> = Vec::new();
+            let write_result: Result<()> = (|| {
+                for (cover, bytes) in &decoded {
+                    let target = cache_dir.join(&cover.file_name);
+                    std::fs::write(&target, bytes)?;
+                    written.push(target.clone());
+                    paths_by_item
+                        .push((cover.item_id.clone(), target.to_string_lossy().into_owned()));
+                }
+                Ok(())
+            })();
+            if let Err(err) = write_result {
+                for path in &written {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(err);
+            }
+            for (item_id, cover_path) in paths_by_item {
+                if let Some(item) = backup.items.iter_mut().find(|item| item.id == item_id) {
+                    item.cover = Some(cover_path);
                 }
             }
         }
@@ -353,7 +398,6 @@ impl Repository {
     }
 }
 
-
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn base64_encode(input: &[u8]) -> String {
@@ -364,8 +408,16 @@ fn base64_encode(input: &[u8]) -> String {
         let c = *chunk.get(2).unwrap_or(&0);
         out.push(BASE64[(a >> 2) as usize] as char);
         out.push(BASE64[(((a & 3) << 4) | (b >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 { BASE64[(((b & 15) << 2) | (c >> 6)) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { BASE64[(c & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            BASE64[(((b & 15) << 2) | (c >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64[(c & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -375,9 +427,14 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
     let mut block = [0u8; 4];
     let mut count = 0;
     for byte in input.bytes().filter(|b| !b.is_ascii_whitespace()) {
-        if byte == b'=' { break; }
-        let value = BASE64.iter().position(|candidate| *candidate == byte)
-            .ok_or_else(|| MyShelfError::BackupCorrupted("некорректные данные обложки".into()))? as u8;
+        if byte == b'=' {
+            break;
+        }
+        let value = BASE64
+            .iter()
+            .position(|candidate| *candidate == byte)
+            .ok_or_else(|| MyShelfError::BackupCorrupted("некорректные данные обложки".into()))?
+            as u8;
         block[count] = value;
         count += 1;
         if count == 4 {
@@ -387,8 +444,12 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
             count = 0;
         }
     }
-    if count >= 2 { out.push((block[0] << 2) | (block[1] >> 4)); }
-    if count >= 3 { out.push((block[1] << 4) | (block[2] >> 2)); }
+    if count >= 2 {
+        out.push((block[0] << 2) | (block[1] >> 4));
+    }
+    if count >= 3 {
+        out.push((block[1] << 4) | (block[2] >> 2));
+    }
     Ok(out)
 }
 
@@ -586,7 +647,6 @@ pub mod tests {
         assert!(parsed.cover_images.is_empty());
     }
 
-    
     use super::*;
     use crate::dto::ItemPayload;
     use crate::repository::tests::repo_with;
@@ -805,6 +865,111 @@ pub mod tests {
         assert!(
             !snapshots.is_empty(),
             "перед восстановлением должна создаваться резервная копия файла БД"
+        );
+    }
+
+    /// Полный цикл с реальными файлами: экспорт встраивает обложку и не
+    /// трогает библиотеку/кеш, импорт на «новой машине» восстанавливает
+    /// файлы и переписывает пути. Старые копии без coverImages совместимы.
+    #[test]
+    fn cover_images_round_trip_through_real_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("myshelf.db");
+        let cache_dir = dir.path().join("cover_cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cover_bytes: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        let cover_path = cache_dir.join("abc123.jpg");
+        std::fs::write(&cover_path, &cover_bytes).unwrap();
+        {
+            let repo = Repository::open(&db_path).unwrap();
+            let payload = ItemPayload {
+                title: Some("С обложкой".into()),
+                item_type: Some("movie".into()),
+                cover: Some(Some(cover_path.to_string_lossy().into_owned())),
+                status: Some("want".into()),
+                priority: Some(2),
+                ..Default::default()
+            };
+            repo.create_item(&payload).unwrap();
+        }
+
+        let repo = Repository::open(&db_path).unwrap();
+        let before = repo.list_items(&Default::default()).unwrap();
+        let json = repo.export_backup().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let covers = parsed["coverImages"].as_array().unwrap();
+        assert_eq!(covers.len(), 1, "обложка из кеша встраивается в копию");
+        assert_eq!(covers[0]["itemId"], before[0].id);
+        assert_eq!(covers[0]["fileName"], "abc123.jpg");
+        assert_eq!(
+            before[0].cover.as_deref(),
+            Some(cover_path.to_string_lossy().as_ref()),
+            "экспорт не меняет пути к обложкам"
+        );
+        assert_eq!(
+            std::fs::read(&cover_path).unwrap(),
+            cover_bytes,
+            "экспорт не изменяет файлы кеша"
+        );
+
+        // Импорт в другое место: файл восстанавливается рядом с новой БД,
+        // путь переписывается на него, байты совпадают байт-в-байт.
+        let dir2 = tempfile::tempdir().unwrap();
+        let restored = Repository::open(&dir2.path().join("myshelf.db")).unwrap();
+        restored.import_backup(&json).unwrap();
+        let items = restored.list_items(&Default::default()).unwrap();
+        assert_eq!(items.len(), 1);
+        let restored_path = PathBuf::from(items[0].cover.as_deref().unwrap());
+        assert!(
+            restored_path.starts_with(dir2.path().join("cover_cache")),
+            "путь после импорта указывает в кеш новой машины: {restored_path:?}"
+        );
+        assert_eq!(
+            std::fs::read(&restored_path).unwrap(),
+            cover_bytes,
+            "изображение восстанавливается байт в байт"
+        );
+
+        // Совместимость: легаси-копия без coverImages импортируется,
+        // путь из копии сохраняется как есть.
+        let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy.as_object_mut().unwrap().remove("coverImages");
+        let dir3 = tempfile::tempdir().unwrap();
+        let legacy_repo = Repository::open(&dir3.path().join("myshelf.db")).unwrap();
+        legacy_repo.import_backup(&legacy.to_string()).unwrap();
+        let legacy_items = legacy_repo.list_items(&Default::default()).unwrap();
+        assert_eq!(legacy_items.len(), 1);
+        assert_eq!(legacy_items[0].title, "С обложкой");
+    }
+
+    /// Битая запись обложки ломает импорт целиком: ни частичной записи
+    /// файлов, ни изменений в БД (проверка порядка валидации).
+    #[test]
+    fn invalid_cover_image_aborts_import_without_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::open(&dir.path().join("myshelf.db")).unwrap();
+        repo.create_item(&sample_payload("Тест")).unwrap();
+        let json = repo.export_backup().unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let item_id = value["items"][0]["id"].clone();
+        value["coverImages"] = serde_json::json!([
+            { "itemId": item_id, "fileName": "good.jpg", "dataBase64": "aGVsbG8=" },
+            { "itemId": item_id, "fileName": "../evil.jpg", "dataBase64": "!!!" }
+        ]);
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let repo2 = Repository::open(&dir2.path().join("myshelf.db")).unwrap();
+        let result = repo2.import_backup(&value.to_string());
+        assert!(result.is_err(), "копия с битой обложкой не импортируется");
+        let cache = dir2.path().join("cover_cache");
+        let files = std::fs::read_dir(&cache)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(files, 0, "ни один файл не должен быть записан");
+        assert_eq!(
+            repo2.list_items(&Default::default()).unwrap().len(),
+            0,
+            "битая обложка не меняет базу"
         );
     }
 }
