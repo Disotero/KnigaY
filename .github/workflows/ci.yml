@@ -195,6 +195,30 @@ jobs:
           }
           $files | ForEach-Object { Write-Host $_.FullName }
 
+      # Updater manifest: plain tauri build does not create latest.json —
+      # we assemble it from the signed installer ourselves.
+      - name: Generate updater manifest (latest.json)
+        shell: pwsh
+        run: |
+          $tag = "$env:GITHUB_REF_NAME"
+          $setup = Get-ChildItem "target/release/bundle" -Recurse -Filter "*_x64-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "setup.exe not found for the updater manifest" }
+          $sig = "$($setup.FullName).sig"
+          if (-not (Test-Path $sig)) { throw "signature not found for $($setup.Name)" }
+          $manifest = [ordered]@{
+            version = $tag.TrimStart("v")
+            notes = "KnigaY $($tag.TrimStart('v'))"
+            pub_date = (Get-Date -AsUTC).ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = ((Get-Content $sig -Raw).Trim())
+                url = "https://github.com/Disotero/KnigaY/releases/download/$tag/$($setup.Name)"
+              }
+            }
+          }
+          ($manifest | ConvertTo-Json -Depth 5) | Set-Content "target/release/bundle/latest.json" -Encoding utf8
+          Write-Host (Get-Content "target/release/bundle/latest.json" -Raw)
+
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v7
         with:
