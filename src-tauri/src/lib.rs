@@ -696,6 +696,8 @@ fn import_backup_json(state: State<AppState>, json_text: String) -> Result<Impor
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let dir = app_dir(app.handle())?;
             std::fs::create_dir_all(&dir)?;

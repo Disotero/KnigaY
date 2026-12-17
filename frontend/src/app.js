@@ -753,8 +753,9 @@ function renderProfile() {
   <div class="settings-group"><h3>ЖАНРОВЫЕ ПРЕДПОЧТЕНИЯ</h3><div class="chip-row">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div><div class="section-sub" style="margin-top:7px">Учитываются при формировании рекомендаций. Оценки постепенно корректируют профиль.</div></div>
   <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div></div>
   <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
+  <div class="settings-group"><h3>ОБНОВЛЕНИЯ</h3><div class="setting-row"><div>Проверить обновления<small>Новая версия скачивается, ставится сама, и приложение перезапустится</small></div><button class="btn btn-small" data-action="check-updates" id="check-updates-btn">Проверить</button></div><div class="section-sub" id="update-status" style="margin-top:5px">Обновления подписаны и проверяются автоматически</div></div>
   <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.2.7 · данные хранятся локально</div>`;
+  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.2.9 · данные хранятся локально</div>`;
   updateRepairCoversRow();
 }
 
@@ -1111,6 +1112,30 @@ async function handleClick(e) {
       }
       state.page = "home";
       await render();
+    } else if (action === "check-updates") {
+      const status = document.getElementById("update-status");
+      const tauri = window.__TAURI__;
+      if (!tauri || !tauri.updater) {
+        if (status) status.textContent = "Обновления работают в приложении, не в браузерном предпросмотре";
+        return;
+      }
+      button.disabled = true;
+      if (status) status.textContent = "Проверяем…";
+      try {
+        const update = await tauri.updater.check();
+        if (!update || !update.available) {
+          if (status) status.textContent = "У тебя последняя версия";
+          return;
+        }
+        if (status) status.textContent = "Скачиваем " + update.version + "…";
+        await update.downloadAndInstall();
+        if (status) status.textContent = "Версия " + update.version + " установлена — перезапускаемся";
+        await new Promise((r) => setTimeout(r, 900));
+        await tauri.process.relaunch();
+      } catch (updateError) {
+        if (status) status.textContent = "Не получилось: " + String((updateError && updateError.message) || updateError);
+        button.disabled = false;
+      }
     } else if (action === "go-library") {
       state.page = "library";
       state.libraryType = "all";
