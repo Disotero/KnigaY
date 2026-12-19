@@ -7,7 +7,7 @@ use myshelf_core::clock::Clock;
 use myshelf_core::dto::{
     Bootstrap, CatalogItem, Collection, CollectionInput, CollectionWithItems, EventCalendar,
     EventInfo, EventPayload, ImportResult, ItemFilters, ItemPayload, MediaItem, Preferences,
-    RecommendationContext, Stats, TagInfo,
+    RecommendationContext, RecommendationHistoryEntry, Stats, TagInfo,
 };
 use myshelf_core::error::{MyShelfError, Result};
 use myshelf_core::repository::Repository;
@@ -20,6 +20,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct AppState {
     repo: Mutex<Repository>,
     config: Mutex<CatalogConfig>,
+    /// Последний запрошенный requestId подбора: устаревший расчёт не
+    /// фиксирует показ и не применяется поверх более нового запроса.
+    recs_latest: std::sync::atomic::AtomicU64,
 }
 
 fn repo<'a>(state: &'a State<'a, AppState>) -> Result<std::sync::MutexGuard<'a, Repository>> {
@@ -199,12 +202,42 @@ fn record_action(
 
 // ---- Рекомендации ----
 
-#[tauri::command]
+/// Асинхронная команда: расчёт подбора идёт вне основного потока, а
+/// `request_id` защищает от устаревших ответов — показ фиксируется только
+/// для последнего запроса, frontend применяет только свой результат.
+#[tauri::command(async)]
 fn get_recommendations(
     state: State<AppState>,
     context: Option<RecommendationContext>,
+    request_id: Option<u64>,
 ) -> Result<Vec<MediaItem>> {
-    repo(&state)?.recommendations(&context.unwrap_or_default(), 8)
+    use std::sync::atomic::Ordering;
+    if let Some(id) = request_id {
+        state.recs_latest.store(id, Ordering::SeqCst);
+    }
+    let record_shown = match request_id {
+        Some(id) => state.recs_latest.load(Ordering::SeqCst) == id,
+        None => true,
+    };
+    repo(&state)?.recommendations_with_clock(
+        &context.unwrap_or_default(),
+        8,
+        &Clock::Local,
+        record_shown,
+    )
+}
+
+#[tauri::command]
+fn get_recommendation_history(
+    state: State<AppState>,
+    limit: Option<i64>,
+) -> Result<Vec<RecommendationHistoryEntry>> {
+    repo(&state)?.recommendation_history(limit.unwrap_or(200))
+}
+
+#[tauri::command]
+fn clear_recommendation_history(state: State<AppState>) -> Result<i64> {
+    repo(&state)?.clear_recommendation_history()
 }
 
 // ---- Событийные календари (PROMPT §3) ----
@@ -529,15 +562,15 @@ async fn search_catalog(
 
 /// Сборка смешанного списка из партий провайдеров: релевантность
 /// названия (точное совпадение → префикс → остальное), дедупликация
-/// provider:provider_id, максимум 30 записей — как в поиске до кеша.
+/// provider:provider_id + кросс-провайдерная (один фильм от Cinemeta
+/// и TMDB — одна карточка), максимум 30 записей — как в поиске до кеша.
 fn finalize_combined(batches: &[catalog::ProviderBatch], query: &str) -> Vec<CatalogItem> {
     let mut combined: Vec<CatalogItem> = batches
         .iter()
         .flat_map(|batch| batch.items.iter().cloned())
         .collect();
     catalog::sort_catalog_results(&mut combined, query);
-    let mut seen = std::collections::HashSet::new();
-    combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
+    catalog::dedup_catalog_results(&mut combined);
     combined.truncate(30);
     combined
 }
@@ -584,10 +617,14 @@ struct CoverRefetchOutcome {
 /// frontend через серию таких вызовов.
 #[tauri::command]
 async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<CoverRefetchOutcome> {
-    let (provider, external_id) = {
+    let (provider, external_id, item_type) = {
         let repository = repo(&state)?;
         let item = repository.get_item(&id)?;
-        (item.external_provider.clone(), item.external_id.clone())
+        (
+            item.external_provider.clone(),
+            item.external_id.clone(),
+            item.item_type.clone(),
+        )
     };
     let (Some(provider), Some(external_id)) = (provider, external_id) else {
         // Без внешнего ID перезапрос невозможен — запись не трогаем.
@@ -598,7 +635,14 @@ async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<Co
         });
     };
     let config = { config(&state)?.clone() };
-    let cover = catalog::refetch_cover(&config, &provider, &external_id, &id).await?;
+    let cover = catalog::refetch_cover(
+        &config,
+        &provider,
+        &external_id,
+        &id,
+        Some(item_type.as_str()),
+    )
+    .await?;
     let repository = repo(&state)?;
     match cover {
         Some(local_path) => {
@@ -704,9 +748,16 @@ pub fn run() {
             let db_path = dir.join("myshelf.db");
             let repository = Repository::open(&db_path)?;
             let config = CatalogConfig::load(&dir);
+            // Разовая чистка просроченного кеша каталогов при старте:
+            // таблица росла с каждым уникальным поиском и не удалялась.
+            // Ошибка чистки не мешает запуску — это только кеш.
+            if let Err(error) = repository.cleanup_catalog_cache(SEARCH_CACHE_HOURS) {
+                eprintln!("catalog cache cleanup failed: {error}");
+            }
             app.manage(AppState {
                 repo: Mutex::new(repository),
                 config: Mutex::new(config),
+                recs_latest: std::sync::atomic::AtomicU64::new(0),
             });
 
             // Явно назначаем окну иконку из bundle-конфигурации.
@@ -743,6 +794,8 @@ pub fn run() {
             update_progress,
             record_action,
             get_recommendations,
+            get_recommendation_history,
+            clear_recommendation_history,
             get_active_events,
             get_event_calendar,
             get_seasonal_calendar,

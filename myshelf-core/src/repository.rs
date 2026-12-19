@@ -577,6 +577,17 @@ impl Repository {
             }
             prefs.hide_snoozed_days = days;
         }
+        if let Some(days) = patch
+            .get("recommendationHistoryDays")
+            .and_then(|v| v.as_i64())
+        {
+            if !(0..=3650).contains(&days) {
+                return Err(MyShelfError::Validation(
+                    "Срок хранения истории — от 0 (бессрочно) до 3650 дней".into(),
+                ));
+            }
+            prefs.recommendation_history_days = days;
+        }
         self.save_preferences(&prefs)?;
         Ok(prefs)
     }
@@ -658,6 +669,19 @@ impl Repository {
             |r| r.get(0),
         )?;
         Ok(count)
+    }
+
+    /// Удаляет просроченные записи кеша каталогов. При чтении кеш
+    /// фильтруется по created_at, но сами строки не удалялись никогда —
+    /// таблица росла с каждым уникальным запросом. Возвращает число
+    /// удалённых строк. Вызывается при старте приложения.
+    pub fn cleanup_catalog_cache(&self, max_age_hours: i64) -> Result<usize> {
+        let cutoff = (Utc::now() - chrono::Duration::hours(max_age_hours)).to_rfc3339();
+        let deleted = self.conn.execute(
+            "DELETE FROM catalog_cache WHERE created_at < ?1",
+            params![cutoff],
+        )?;
+        Ok(deleted)
     }
 
     // ---- статистика ----

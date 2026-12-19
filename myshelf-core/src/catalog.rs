@@ -95,7 +95,9 @@ fn tmdb_genre_name(genre_id: i64, item_type: &str) -> Option<&'static str> {
         (37, "Вестерн"),
     ];
     const TV_GENRES: &[(i64, &str)] = &[
-        (10759, "Приключения"),
+        // 10759 = "Action & Adventure": один ID — одна честная метка
+        // (дубль ниже в старой таблице делал «Боевик» недостижимым).
+        (10759, "Боевик и приключения"),
         (16, "Анимация"),
         (35, "Комедия"),
         (80, "Криминал"),
@@ -111,7 +113,6 @@ fn tmdb_genre_name(genre_id: i64, item_type: &str) -> Option<&'static str> {
         (10767, "Ток-шоу"),
         (10768, "Военный"),
         (37, "Вестерн"),
-        (10759, "Боевик"),
     ];
     let table = if item_type == "series" {
         TV_GENRES
@@ -122,6 +123,97 @@ fn tmdb_genre_name(genre_id: i64, item_type: &str) -> Option<&'static str> {
         .iter()
         .find(|(id, _)| *id == genre_id)
         .map(|(_, name)| *name)
+}
+
+/// Английские названия жанров каталогов → русские, как в чипах профиля и
+/// в матчерах настроений/календарей (recommendations, events работают
+/// только с русскими названиями). Cinemeta и Jikan отдают жанры на
+/// английском; без нормализации «Фантастика» из профиля никогда не
+/// совпадает с "Science Fiction" из каталога, и рекомендации, календари
+/// и настроения слепы к кино и аниме/манге по умолчанию. Незнакомые
+/// названия (в т.ч. уже русские из Steam) проходят без изменений.
+fn normalize_genre_name(raw: &str) -> String {
+    const GENRES: &[(&str, &str)] = &[
+        ("action", "Боевик"),
+        ("экшен", "Боевик"),
+        ("adventure", "Приключения"),
+        ("animation", "Анимация"),
+        ("comedy", "Комедия"),
+        ("crime", "Криминал"),
+        ("documentary", "Документальный"),
+        ("drama", "Драма"),
+        ("family", "Семейный"),
+        ("fantasy", "Фэнтези"),
+        ("history", "История"),
+        ("horror", "Ужасы"),
+        ("music", "Музыка"),
+        ("musical", "Мюзикл"),
+        ("mystery", "Детектив"),
+        ("detective", "Детектив"),
+        ("romance", "Романтика"),
+        ("science fiction", "Фантастика"),
+        ("sci fi", "Фантастика"),
+        ("sci-fi", "Фантастика"),
+        ("thriller", "Триллер"),
+        ("war", "Военный"),
+        ("military", "Военный"),
+        ("western", "Вестерн"),
+        ("kids", "Детский"),
+        ("children", "Детский"),
+        ("news", "Новости"),
+        ("reality", "Реалити-шоу"),
+        ("soap", "Мыльная опера"),
+        ("talk", "Ток-шоу"),
+        ("politics", "Политика"),
+        ("sports", "Спорт"),
+        ("sport", "Спорт"),
+        ("supernatural", "Сверхъестественное"),
+        ("slice of life", "Повседневность"),
+        ("award winning", "Награждённое"),
+        ("coming of age", "Взросление"),
+        ("gore", "Жестокость"),
+        ("martial arts", "Боевые искусства"),
+        ("mecha", "Меха"),
+        ("psychological", "Психологическое"),
+        ("school", "Школа"),
+        ("space", "Космос"),
+        ("vampire", "Вампиры"),
+        ("super power", "Суперсилы"),
+        ("isekai", "Исекай"),
+        ("post apocalyptic", "Постапокалиптика"),
+        ("zombies", "Зомби"),
+        ("survival", "Выживание"),
+    ];
+    // Ключ: нижний регистр, «_»/«-» как пробелы, пробелы схлопнуты —
+    // покрывает «Sci-Fi», «sci_fiction» Open Library и обычные вариации.
+    let key = raw
+        .trim()
+        .to_lowercase()
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if key.is_empty() {
+        return raw.trim().to_string();
+    }
+    GENRES
+        .iter()
+        .find(|(en, _)| *en == key)
+        .map(|(_, ru)| (*ru).to_string())
+        .unwrap_or_else(|| raw.trim().to_string())
+}
+
+/// Нормализация списка жанров карточки: перевод на русский + устранение
+/// дублей после схлопывания синонимов (Sci-Fi и Science Fiction → один).
+fn normalize_genres(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    for genre in raw {
+        let normalized = normalize_genre_name(&genre);
+        if !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    out
 }
 
 /// Преобразование genre_ids → названия (PROMPT §4).
@@ -430,8 +522,7 @@ where
         )));
     }
     sort_catalog_results(&mut combined, &query);
-    let mut seen = std::collections::HashSet::new();
-    combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
+    dedup_catalog_results(&mut combined);
     combined.truncate(MAX_COMBINED_RESULTS);
     if combined.is_empty() {
         if let Some(fallback) = page_fallback {
@@ -570,7 +661,46 @@ pub async fn cache_cover(
         return Ok(None);
     }
     std::fs::write(&target, &bytes)?;
+    // Новая обложка записана — старые файлы этой же записи (сменился URL
+    // или хеш у провайдера) больше не нужны: без чистки кеш рос вечно.
+    cleanup_cover_files(dir, item_id, &target);
     Ok(Some(local_cover_path(&target)))
+}
+
+/// Убирает осиротевшие обложки записи: файлы кеша называются
+/// `<sanitized-id>-<hash12>.<ext>`; при смене URL обложки у провайдера
+/// новая запись получает другой хеш, а старый файл оставался в папке
+/// навсегда. Удаляются только файлы этой записи, кроме актуального.
+fn cleanup_cover_files(dir: &Path, item_id: &str, keep: &Path) {
+    let prefix = format!("{}-", sanitize(item_id));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        // Строгое совпадение с шаблоном `<id>-<12 hex>.<ext>`: один id
+        // не может задеть чужие обложки, даже если совпадает началом имени.
+        if name.starts_with(&prefix) && cover_name_tail_matches(&name[prefix.len()..]) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Хвост имени файла обложки после `<id>-`: 12 hex-символов и расширение.
+fn cover_name_tail_matches(rest: &str) -> bool {
+    let Some((hash, ext)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    hash.len() == 12
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && !ext.is_empty()
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// Проверка файла в кеше: существует, ненулевой и выглядит как изображение.
@@ -690,6 +820,39 @@ pub fn sort_catalog_results(items: &mut [CatalogItem], query: &str) {
             })
     });
 }
+
+/// Дедупликация смешанного списка результатов: сначала по паре
+/// провайдер+ID, затем — кросс-провайдерная по типу+нормализованному
+/// названию+году (сливаются только записи, у которых год известен у
+/// обеих карточек). Cinemeta и TMDB отдают один и тот же фильм двумя
+/// карточками (tt… против числового ID): без второго прохода «Дюна»
+/// занимает два слота выдачи, а разные переводы названия — и три.
+pub fn dedup_catalog_results(items: &mut Vec<CatalogItem>) {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_titles: std::collections::HashSet<(String, i64, String)> =
+        std::collections::HashSet::new();
+    items.retain(|item| {
+        if !seen_ids.insert(format!("{}:{}", item.provider, item.provider_id)) {
+            return false;
+        }
+        // Сверяем только карточки с известным годом: без года риск
+        // выбросить разные произведения с одинаковым названием
+        // («War» — фильм и книга) выше пользы.
+        if let Some(year) = item.year {
+            let title_key = item
+                .title
+                .trim()
+                .to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            seen_titles.insert((item.item_type.clone(), year, title_key))
+        } else {
+            true
+        }
+    });
+}
+
 /// Ключ кеша каталога для одного провайдера. Публичен, чтобы Tauri-команда
 /// могла читать кеш короткими блокировками до сетевого `.await`.
 /// Формат `q:<запрос>|t:<тип>|p:<провайдер>`: провайдер в ключе разделяет
@@ -751,7 +914,7 @@ async fn tmdb_search(
         })?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {}", e.without_url())))?;
 
     let results = response
         .get("results")
@@ -789,7 +952,7 @@ async fn cinemeta_search(
         .error_for_status()?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {}", e.without_url())))?;
     let entries = response
         .get("metas")
         .and_then(|v| v.as_array())
@@ -815,16 +978,18 @@ async fn cinemeta_search(
             .or_else(|| entry.get("releaseInfo").and_then(|v| v.as_str()))
             .and_then(|v| v.get(..4))
             .and_then(|v| v.parse::<i64>().ok());
-        let genres = entry
-            .get("genres")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let genres = normalize_genres(
+            entry
+                .get("genres")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
         let runtime = entry
             .get("runtime")
             .and_then(|v| v.as_str())
@@ -894,7 +1059,7 @@ async fn steam_search(urls: &CatalogUrls, query: &str) -> Result<Vec<CatalogItem
         .error_for_status()?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {}", e.without_url())))?;
     let entries = response
         .get("items")
         .and_then(|v| v.as_array())
@@ -1122,7 +1287,7 @@ async fn cinemeta_item_by_imdb(urls: &CatalogUrls, id: &str) -> Result<CatalogIt
         let body: serde_json::Value = response
             .json()
             .await
-            .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+            .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {}", e.without_url())))?;
         let Some(meta) = body.get("meta").cloned() else {
             continue;
         };
@@ -1163,16 +1328,17 @@ async fn cinemeta_item_by_imdb(urls: &CatalogUrls, id: &str) -> Result<CatalogIt
         .and_then(|v| v.as_str())
         .and_then(|v| v.get(..4))
         .and_then(|v| v.parse::<i64>().ok());
-    let genres = meta
-        .get("genres")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let genres = normalize_genres(
+        meta.get("genres")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
     Ok(CatalogItem {
         title: title.into(),
         original_title: None,
@@ -1215,7 +1381,7 @@ async fn steam_item_by_id(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
         .error_for_status()?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {}", e.without_url())))?;
     let data = response
         .get(id)
         .and_then(|v| v.get("data"))
@@ -1243,16 +1409,17 @@ async fn steam_item_by_id(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
                 .parse::<i64>()
                 .ok()
         });
-    let genres = data
-        .get("genres")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.get("description").and_then(|x| x.as_str()))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let genres = normalize_genres(
+        data.get("genres")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.get("description").and_then(|x| x.as_str()))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
     Ok(CatalogItem {
         title: title.into(),
         original_title: None,
@@ -1288,8 +1455,9 @@ async fn tmdb_item_by_id(
     api_key: &str,
     preferred_kind: Option<&str>,
 ) -> Result<CatalogItem> {
-    // ID у TMDB различается для movie и tv: сначала пробуем тип из ссылки,
-    // затем второй — для refetch_cover тип заранее неизвестен.
+    // ID у TMDB различается для movie и tv: сначала пробуем тип из ссылки
+    // или из записи библиотеки (refetch_cover передаёт его явно),
+    // затем второй — карточки без типа встречаются редко.
     let kinds = match preferred_kind {
         Some("tv") => ["tv", "movie"],
         _ => ["movie", "tv"],
@@ -1306,7 +1474,7 @@ async fn tmdb_item_by_id(
         let entry: serde_json::Value = response
             .json()
             .await
-            .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {e}")))?;
+            .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {}", e.without_url())))?;
         let item_type = if kind == "tv" { "series" } else { "movie" };
         let parsed = tmdb_item_from_entry(&entry, item_type, &urls.tmdb_image_base);
         if !parsed.title.is_empty() {
@@ -1338,7 +1506,7 @@ async fn jikan_item_by_id(
         let body: serde_json::Value = response
             .json()
             .await
-            .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {e}")))?;
+            .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {}", e.without_url())))?;
         let Some(entry) = body.get("data").cloned() else {
             continue;
         };
@@ -1406,7 +1574,7 @@ async fn openlibrary_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result
     let body: serde_json::Value = response
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {}", e.without_url())))?;
     let title = body
         .get("title")
         .and_then(|v| v.as_str())
@@ -1465,10 +1633,10 @@ async fn jikan_search(
         .send()
         .await?
         .error_for_status()
-        .map_err(|e| MyShelfError::Catalog(format!("Jikan ответил ошибкой: {e}")))?
+        .map_err(|e| MyShelfError::Catalog(format!("Jikan ответил ошибкой: {}", e.without_url())))?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {}", e.without_url())))?;
 
     let entries = response
         .pointer("/data")
@@ -1505,6 +1673,7 @@ async fn jikan_search(
                 );
             }
         }
+        let genres = normalize_genres(genres);
         items.push(CatalogItem {
             title: title.to_string(),
             original_title: entry
@@ -1603,10 +1772,12 @@ async fn openlibrary_search(urls: &CatalogUrls, query: &str) -> Result<Vec<Catal
         .send()
         .await?
         .error_for_status()
-        .map_err(|e| MyShelfError::Catalog(format!("Open Library ответил ошибкой: {e}")))?
+        .map_err(|e| {
+            MyShelfError::Catalog(format!("Open Library ответил ошибкой: {}", e.without_url()))
+        })?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {}", e.without_url())))?;
 
     let docs = response
         .get("docs")
@@ -1821,10 +1992,29 @@ pub fn catalog_item_to_payload(found: &CatalogItem) -> crate::dto::ItemPayload {
 /// Локальная заглушка, если обложку не удалось скачать или интернета нет.
 pub const COVER_PLACEHOLDER: &str = "assets/poster-generic.svg";
 
+/// Тип записи библиотеки → приоритетный kind карточки при перезапросе
+/// обложки. У TMDB movie/tv и у Jikan anime/manga независимые числовые
+/// ID-пространства, которые почти всегда пересекаются: без подсказки
+/// «Дюна (сериал)» с tmdb tv-id сначала пробует movie/<tv-id> и молча
+/// получает постер чужого фильма, а манга — постер аниме с тем же mal_id.
+/// Для прямых ссылок тип из URL сохраняется при импорте; здесь он нужен снова.
+fn preferred_kind_for(provider: &str, item_type: Option<&str>) -> Option<&'static str> {
+    match (provider, item_type) {
+        ("tmdb", Some("series")) => Some("tv"),
+        ("tmdb", Some("movie")) => Some("movie"),
+        ("jikan", Some("manga")) => Some("manga"),
+        ("jikan", Some("anime")) => Some("anime"),
+        _ => None,
+    }
+}
+
 /// Пере-получение обложки записи с внешним ID провайдера (PROMPT §8):
 /// для записей, у которых обложка не скачалась при добавлении (офлайн,
 /// битая ссылка, мусор в кеше от старых версий). Запись не удаляется и
 /// не пересоздаётся — только обновляется поле cover.
+///
+/// `item_type` — тип записи библиотеки (series/manga/…): он решает, какое
+/// из двух ID-пространств провайдера пробовать первым.
 ///
 /// Возвращает локальный путь к новой обложке, либо None, если провайдер
 /// не известен, внешнего ID нет или обложку снова не удалось скачать:
@@ -1835,10 +2025,13 @@ pub async fn refetch_cover(
     provider: &str,
     external_id: &str,
     item_id: &str,
+    item_type: Option<&str>,
 ) -> Result<Option<String>> {
     if provider.trim().is_empty() || external_id.trim().is_empty() {
         return Ok(None);
     }
+    // Тип записи решает, какое из двух ID-пространств пробовать первым.
+    let kind_hint = preferred_kind_for(provider, item_type);
     // Перезапрос «карточки» источника по ID: в ответе есть свежий URL
     // обложки. Обращение — одно на запись, по явному запросу пользователя;
     // при открытии библиотеки никаких фоновых сетевых запросов нет.
@@ -1846,12 +2039,12 @@ pub async fn refetch_cover(
         "steam" => steam_item_by_id(&config.urls, external_id).await,
         "cinemeta" => cinemeta_item_by_imdb(&config.urls, external_id).await,
         "tmdb" => match config.tmdb_key.as_deref() {
-            Some(api_key) => tmdb_item_by_id(&config.urls, external_id, api_key, None).await,
+            Some(api_key) => tmdb_item_by_id(&config.urls, external_id, api_key, kind_hint).await,
             None => Err(MyShelfError::Catalog(
                 "TMDB требует API-ключ (файл tmdb.key рядом с базой)".into(),
             )),
         },
-        "jikan" => jikan_item_by_id(&config.urls, external_id, None).await,
+        "jikan" => jikan_item_by_id(&config.urls, external_id, kind_hint).await,
         "openlibrary" => openlibrary_item_by_id(&config.urls, external_id).await,
         _ => return Ok(None),
     };
@@ -2070,6 +2263,166 @@ mod tests {
         assert_eq!(urlencode("dune 2"), "dune%202");
         assert_eq!(urlencode("Klaus"), "Klaus");
         assert!(!urlencode("Берсерк").contains('Б'));
+    }
+
+    #[test]
+    fn english_genres_are_normalized_to_russian() {
+        // Cinemeta и Jikan отдают английские названия: без перевода
+        // «Фантастика» из профиля не совпадает с "Science Fiction".
+        assert_eq!(normalize_genre_name("Science Fiction"), "Фантастика");
+        assert_eq!(normalize_genre_name("Sci-Fi"), "Фантастика");
+        assert_eq!(normalize_genre_name("Action"), "Боевик");
+        assert_eq!(normalize_genre_name("Slice of Life"), "Повседневность");
+        // Регистр, подчёркивания и лишние пробелы не имеют значения.
+        assert_eq!(normalize_genre_name("  science_fiction "), "Фантастика");
+        // Уже русские названия (Steam) проходят как есть.
+        assert_eq!(normalize_genre_name("Стратегия"), "Стратегия");
+        // Незнакомые названия не искажаются.
+        assert_eq!(normalize_genre_name("Ecchi"), "Ecchi");
+        // Синонимы схлопываются, порядок сохраняется.
+        assert_eq!(
+            normalize_genres(vec![
+                "Sci-Fi".into(),
+                "Science Fiction".into(),
+                "Драма".into()
+            ]),
+            vec!["Фантастика".to_string(), "Драма".to_string()]
+        );
+    }
+
+    #[test]
+    fn cross_provider_duplicates_are_merged() {
+        let item =
+            |provider: &str, pid: &str, title: &str, year: Option<i64>, kind: &str| CatalogItem {
+                title: title.into(),
+                original_title: None,
+                item_type: kind.into(),
+                year,
+                description: None,
+                cover: None,
+                genres: vec![],
+                runtime: None,
+                pages: None,
+                total_chapters: None,
+                total_episodes: None,
+                seasons: None,
+                provider: provider.into(),
+                provider_id: pid.into(),
+                popularity_score: None,
+                source_url: None,
+            };
+        let mut results = vec![
+            item("cinemeta", "tt1160419", "Дюна", Some(2021), "movie"),
+            item("tmdb", "438631", "Дюна", Some(2021), "movie"),
+            item("tmdb", "839533", "  дюна  ", Some(2021), "movie"),
+            item("tmdb", "121", "Дюна", Some(1984), "movie"),
+            item("tmdb", "1399", "Дюна", Some(2021), "series"),
+        ];
+        dedup_catalog_results(&mut results);
+        // Один фильм 2021 одной карточкой, разные годы и типы остаются.
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().any(|i| i.provider == "cinemeta"));
+        assert!(results
+            .iter()
+            .any(|i| i.year == Some(1984) && i.item_type == "movie"));
+        assert!(results
+            .iter()
+            .any(|i| i.item_type == "series" && i.year == Some(2021)));
+        // Классический дедуп по provider+id работает и сейчас.
+        let mut dup = vec![
+            item("tmdb", "438631", "A", Some(2000), "movie"),
+            item("tmdb", "438631", "A", Some(2000), "movie"),
+        ];
+        dedup_catalog_results(&mut dup);
+        assert_eq!(dup.len(), 1);
+    }
+
+    #[test]
+    fn refetch_kind_hint_follows_item_type() {
+        // Без подсказки сериал TMDB получал постер фильма с тем же ID.
+        assert_eq!(preferred_kind_for("tmdb", Some("series")), Some("tv"));
+        assert_eq!(preferred_kind_for("tmdb", Some("movie")), Some("movie"));
+        assert_eq!(preferred_kind_for("jikan", Some("manga")), Some("manga"));
+        assert_eq!(preferred_kind_for("jikan", Some("anime")), Some("anime"));
+        assert_eq!(preferred_kind_for("tmdb", Some("book")), None);
+        assert_eq!(preferred_kind_for("cinemeta", Some("series")), None);
+        assert_eq!(preferred_kind_for("tmdb", None), None);
+    }
+
+    #[test]
+    fn cover_name_tail_matching_is_strict() {
+        assert!(cover_name_tail_matches("0123456789ab.jpg"));
+        assert!(cover_name_tail_matches("0123456789ab.webp"));
+        // Хеш обязан быть 12 hex-символов.
+        assert!(!cover_name_tail_matches("123.jpg"));
+        assert!(!cover_name_tail_matches("0123456789xyz.jpg"));
+        assert!(!cover_name_tail_matches("0123456789ab.jpg.exe"));
+        assert!(!cover_name_tail_matches("0123456789ab"));
+    }
+
+    #[test]
+    fn orphan_cover_files_are_cleaned_for_the_same_item_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "knigay-cover-cleanup-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let item_id = "abc123";
+        let keep = dir.join(format!("{}-{}.jpg", item_id, "a1b2c3d4e5f6"));
+        let orphan = dir.join(format!("{}-{}.jpg", item_id, "0123456789ab"));
+        let other_item = dir.join(format!("{}-{}.jpg", "abc123x", "0123456789ab"));
+        let unrelated = dir.join("notes.txt");
+        for path in [&keep, &orphan, &other_item, &unrelated] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        cleanup_cover_files(&dir, item_id, &keep);
+        assert!(keep.exists(), "актуальная обложка на месте");
+        assert!(!orphan.exists(), "старая обложка записи удалена");
+        assert!(other_item.exists(), "чужая запись не тронута");
+        assert!(unrelated.exists(), "прочие файлы не тронуты");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_rotation_keeps_recent_five() {
+        let dir = std::env::temp_dir().join(format!(
+            "knigay-snapshot-rotation-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("myshelf.db").to_string_lossy().to_string();
+        for stamp in [
+            "20240101010101",
+            "20240201010101",
+            "20240301010101",
+            "20240401010101",
+            "20240501010101",
+            "20240601010101",
+            "20240701010101",
+        ] {
+            std::fs::write(dir.join(format!("myshelf.backup-{stamp}")), b"db").unwrap();
+        }
+        std::fs::write(&db, b"db").unwrap();
+        // keep=5 при 7 копиях: должны остаться 5 самых свежих + сама база.
+        crate::backup::rotate_snapshots(&db, 5);
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter(|n| n.starts_with("myshelf.backup-"))
+            .collect();
+        assert_eq!(remaining.len(), 5);
+        assert!(remaining
+            .iter()
+            .all(|n| !n.contains("20240101010101") && !n.contains("20240201010101")));
+        assert!(remaining.iter().any(|n| n.contains("20240701010101")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1,14 +1,23 @@
 //! Резервное копирование: экспорт всей библиотеки в JSON и транзакционный
 //! импорт с предварительной валидацией. Повреждённая копия не меняет БД.
+//!
+//! Формат v3 добавляет коллекции и их связи с произведениями: без них
+//! импорт удалял media_items, каскад уносил collection_items, и состав
+//! пользовательских коллекций терялся. v1/v2 импортируются как раньше;
+//! существующие коллекции при этом сохраняются, а связи восстанавливаются
+//! для произведений, присутствующих в копии.
 
 use crate::dto::{ImportResult, MediaItem, Preferences, UserAction};
 use crate::error::{MyShelfError, Result};
 use crate::repository::Repository;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-pub const BACKUP_FORMAT_VERSION: i64 = 2;
+pub const BACKUP_FORMAT_VERSION: i64 = 3;
+
+/// Сколько страховочных копий БД держать рядом с базой при импорте.
+const SNAPSHOT_KEEP_COUNT: usize = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,12 +45,59 @@ pub struct Backup {
     /// Встроенные локальные файлы обложек. Старые JSON-копии без поля совместимы.
     #[serde(default)]
     pub cover_images: Vec<BackupCover>,
+    /// Формат v3: коллекции (id, имя, описание, обложка, позиция, даты).
+    #[serde(default)]
+    pub collections: Vec<BackupCollection>,
+    /// Формат v3: связи коллекций с произведениями (порядок элементов).
+    #[serde(default)]
+    pub collection_items: Vec<BackupCollectionItem>,
+    /// Формат v3: встроенные файлы обложек коллекций из локального кеша.
+    #[serde(default)]
+    pub collection_cover_images: Vec<BackupCollectionCover>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupCover {
     pub item_id: String,
+    pub file_name: String,
+    pub data_base64: String,
+}
+
+/// Коллекция в резервной копии. itemCount не экспортируется — он вычисляется
+/// из связей при чтении.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupCollection {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupCollectionItem {
+    pub collection_id: String,
+    pub item_id: String,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub position: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupCollectionCover {
+    pub collection_id: String,
     pub file_name: String,
     pub data_base64: String,
 }
@@ -93,35 +149,38 @@ pub struct BackupUserEvent {
 }
 
 impl Repository {
-    /// Экспорт: произведения, настройки, история действий, событийные календари.
+    /// Экспорт: произведения, настройки, история действий, событийные календари,
+    /// коллекции и их связи с произведениями (формат v3).
     pub fn export_backup(&self) -> Result<String> {
         let items = self.list_items(&crate::dto::ItemFilters::default())?;
+        let collections = self.list_backup_collections()?;
+        let collection_items = self.list_backup_collection_items()?;
         let mut cover_images = Vec::new();
+        let mut collection_cover_images = Vec::new();
         if let Some(db_path) = self.conn().path() {
             if let Some(app_dir) = PathBuf::from(db_path).parent() {
                 let cache_dir = app_dir.join("cover_cache");
                 for item in &items {
-                    let Some(raw_path) = item.cover.as_deref() else {
-                        continue;
-                    };
-                    let path = PathBuf::from(raw_path);
-                    if !path.starts_with(&cache_dir) || !path.is_file() {
-                        continue;
+                    if let Some((file_name, data_base64)) =
+                        embeddable_cover(&cache_dir, item.cover.as_deref())
+                    {
+                        cover_images.push(BackupCover {
+                            item_id: item.id.clone(),
+                            file_name,
+                            data_base64,
+                        });
                     }
-                    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    // Нечитаемый файл не должен ронять весь экспорт:
-                    // произведение сохранится, обложка останется прежней.
-                    let bytes = match std::fs::read(&path) {
-                        Ok(bytes) => bytes,
-                        Err(_) => continue,
-                    };
-                    cover_images.push(BackupCover {
-                        item_id: item.id.clone(),
-                        file_name: file_name.to_string(),
-                        data_base64: base64_encode(&bytes),
-                    });
+                }
+                for collection in &collections {
+                    if let Some((file_name, data_base64)) =
+                        embeddable_cover(&cache_dir, collection.cover.as_deref())
+                    {
+                        collection_cover_images.push(BackupCollectionCover {
+                            collection_id: collection.id.clone(),
+                            file_name,
+                            data_base64,
+                        });
+                    }
                 }
             }
         }
@@ -142,8 +201,54 @@ impl Repository {
             event_calendar_entries,
             user_events,
             cover_images,
+            collections,
+            collection_items,
+            collection_cover_images,
         };
         serde_json::to_string_pretty(&backup).map_err(|e| MyShelfError::Internal(e.to_string()))
+    }
+
+    fn list_backup_collections(&self) -> Result<Vec<BackupCollection>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, name, description, cover, position, created_at, updated_at
+             FROM collections ORDER BY position, name",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupCollection {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    cover: row.get(3)?,
+                    position: row.get(4)?,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Связи коллекций только с активными произведениями: удалённые записи
+    /// в копию не экспортируются, ссылок на них в копии быть не должно.
+    fn list_backup_collection_items(&self) -> Result<Vec<BackupCollectionItem>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT ci.collection_id, ci.item_id, ci.added_at, ci.position
+             FROM collection_items ci
+             JOIN media_items m ON m.id = ci.item_id AND m.deleted = 0
+             ORDER BY ci.collection_id, ci.position, ci.added_at",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupCollectionItem {
+                    collection_id: row.get(0)?,
+                    item_id: row.get(1)?,
+                    added_at: row.get(2)?,
+                    position: row.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     fn list_advent_entries(&self) -> Result<Vec<BackupAdventEntry>> {
@@ -218,7 +323,10 @@ impl Repository {
     /// Импорт: заменяет текущие данные после валидации структуры.
     /// Выполняется одной транзакцией: любая ошибка откатывает изменения,
     /// БД остаётся в исходном состоянии. Копии v1 (только adventEntries)
-    /// и v2 (полные событийные календари) поддерживаются.
+    /// и v2 (полные событийные календари) поддерживаются: коллекций в них
+    /// нет, поэтому существующие коллекции сохраняются, а связи
+    /// восстанавливаются для произведений, присутствующих в копии.
+    /// Копия v3 восстанавливает коллекции и связи из самой копии.
     pub fn import_backup(&self, json_text: &str) -> Result<ImportResult> {
         let mut backup: Backup = parse_backup(json_text)?;
         validate_backup(&backup)?;
@@ -228,7 +336,7 @@ impl Repository {
         // затем пишутся файлы, затем начинается транзакция БД: ошибка на
         // любом шаге не оставляет ни частичной записи файлов, ни изменений
         // в базе. JSON не может записать файл вне кеша.
-        if !backup.cover_images.is_empty() {
+        if !backup.cover_images.is_empty() || !backup.collection_cover_images.is_empty() {
             let db_path = self.conn().path().ok_or_else(|| {
                 MyShelfError::BackupCorrupted("невозможно определить папку для обложек".into())
             })?;
@@ -245,23 +353,26 @@ impl Repository {
                 if !backup.items.iter().any(|item| item.id == cover.item_id) {
                     continue;
                 }
-                let name = PathBuf::from(&cover.file_name);
-                if name.file_name().and_then(|n| n.to_str()) != Some(cover.file_name.as_str()) {
-                    return Err(MyShelfError::BackupCorrupted(
-                        "недопустимое имя файла обложки".into(),
-                    ));
-                }
-                let bytes = base64_decode(&cover.data_base64)?;
-                if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
-                    return Err(MyShelfError::BackupCorrupted(
-                        "недопустимый размер файла обложки".into(),
-                    ));
-                }
+                let bytes = decode_cover_file(&cover.file_name, &cover.data_base64)?;
                 decoded.push((cover, bytes));
+            }
+            let mut decoded_collections: Vec<(&BackupCollectionCover, Vec<u8>)> = Vec::new();
+            for cover in &backup.collection_cover_images {
+                // Записи без соответствующей коллекции не восстанавливаем.
+                if !backup
+                    .collections
+                    .iter()
+                    .any(|collection| collection.id == cover.collection_id)
+                {
+                    continue;
+                }
+                let bytes = decode_cover_file(&cover.file_name, &cover.data_base64)?;
+                decoded_collections.push((cover, bytes));
             }
             std::fs::create_dir_all(&cache_dir)?;
             let mut written: Vec<PathBuf> = Vec::new();
             let mut paths_by_item: Vec<(String, String)> = Vec::new();
+            let mut paths_by_collection: Vec<(String, String)> = Vec::new();
             let write_result: Result<()> = (|| {
                 for (cover, bytes) in &decoded {
                     let target = cache_dir.join(&cover.file_name);
@@ -269,6 +380,15 @@ impl Repository {
                     written.push(target.clone());
                     paths_by_item
                         .push((cover.item_id.clone(), target.to_string_lossy().into_owned()));
+                }
+                for (cover, bytes) in &decoded_collections {
+                    let target = cache_dir.join(&cover.file_name);
+                    std::fs::write(&target, bytes)?;
+                    written.push(target.clone());
+                    paths_by_collection.push((
+                        cover.collection_id.clone(),
+                        target.to_string_lossy().into_owned(),
+                    ));
                 }
                 Ok(())
             })();
@@ -283,13 +403,40 @@ impl Repository {
                     item.cover = Some(cover_path);
                 }
             }
+            for (collection_id, cover_path) in paths_by_collection {
+                if let Some(collection) = backup
+                    .collections
+                    .iter_mut()
+                    .find(|collection| collection.id == collection_id)
+                {
+                    collection.cover = Some(cover_path);
+                }
+            }
         }
+
+        // Перенос на другой профиль Windows: абсолютный путь в кеш обложек
+        // старого компьютера не должен становиться ложным рабочим путём.
+        // Если файла нет — путь очищается, интерфейс покажет заглушку.
+        sanitize_stale_cover_paths(&mut backup);
 
         // Предварительный снимок текущего состояния: копия файла БД
         // рядом с основной базой (только для файловых БД).
         self.snapshot_current_db()?;
 
+        // Копии v1/v2 не содержат коллекций: сохраняем существующие,
+        // связи восстановятся только для произведений из копии.
+        let legacy_collections = if backup.version < 3 {
+            Some((
+                self.list_backup_collections()?,
+                self.list_backup_collection_items()?,
+            ))
+        } else {
+            None
+        };
+
         let tx = self.conn().unchecked_transaction()?;
+        tx.execute("DELETE FROM collection_items", [])?;
+        tx.execute("DELETE FROM collections", [])?;
         tx.execute("DELETE FROM event_calendar_entries", [])?;
         tx.execute("DELETE FROM advent_entries", [])?;
         tx.execute("DELETE FROM user_events", [])?;
@@ -299,6 +446,34 @@ impl Repository {
         for item in &backup.items {
             insert_item_tx(&tx, item)?;
         }
+
+        // Коллекции восстанавливаются после произведений: связи ссылаются
+        // на уже вставленные записи.
+        let imported_collections: i64 = match &legacy_collections {
+            Some((collections, links)) => {
+                for collection in collections {
+                    insert_collection_tx(&tx, collection)?;
+                }
+                let item_ids: std::collections::HashSet<&str> =
+                    backup.items.iter().map(|item| item.id.as_str()).collect();
+                for link in links {
+                    if item_ids.contains(link.item_id.as_str()) {
+                        insert_collection_item_tx(&tx, link)?;
+                    }
+                }
+                0
+            }
+            None => {
+                for collection in &backup.collections {
+                    insert_collection_tx(&tx, collection)?;
+                }
+                for link in &backup.collection_items {
+                    insert_collection_item_tx(&tx, link)?;
+                }
+                backup.collections.len() as i64
+            }
+        };
+
         for action in &backup.actions {
             insert_action_tx(&tx, action)?;
         }
@@ -373,9 +548,11 @@ impl Repository {
             success: true,
             imported_items: backup.items.len() as i64,
             imported_actions: backup.actions.len() as i64,
+            imported_collections,
             message: format!(
-                "Восстановлено произведений: {}, действий: {}",
+                "Восстановлено произведений: {}, коллекций: {}, действий: {}",
                 backup.items.len(),
+                imported_collections,
                 backup.actions.len()
             ),
         })
@@ -394,7 +571,43 @@ impl Repository {
         ));
         self.conn()
             .backup(rusqlite::DatabaseName::Main, &backup_path, None)?;
+        // Ротация: страховочные копии создавались при каждом импорте и
+        // никогда не удалялись — полный дубликат БД за каждый откат.
+        rotate_snapshots(path, SNAPSHOT_KEEP_COUNT);
         Ok(())
+    }
+}
+
+/// Держит последние `keep` файлов `myshelf.backup-*` рядом с базой,
+/// старые удаляет. Формат метки `%Y%m%d%H%M%S` сортируется лексикографически.
+pub(crate) fn rotate_snapshots(db_path: &str, keep: usize) {
+    let Some(dir) = Path::new(db_path).parent() else {
+        return;
+    };
+    let Some(stem) = Path::new(db_path).file_stem().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let prefix = format!("{stem}.backup-");
+    let mut snapshots: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(&prefix))
+                    .unwrap_or(false)
+            })
+            .collect(),
+        Err(_) => return,
+    };
+    if snapshots.len() <= keep {
+        return;
+    }
+    snapshots.sort();
+    let excess = snapshots.len() - keep;
+    for stale in &snapshots[..excess] {
+        let _ = std::fs::remove_file(stale);
     }
 }
 
@@ -554,6 +767,75 @@ fn validate_backup(backup: &Backup) -> Result<()> {
             )));
         }
     }
+    // Коллекции и связи проверяются до любых изменений БД: идентификаторы,
+    // уникальность имён (case-insensitive, как при создании), ссылки и пары.
+    let mut collection_ids = std::collections::HashSet::new();
+    let mut collection_names = std::collections::HashSet::new();
+    for collection in &backup.collections {
+        if collection.id.trim().is_empty() {
+            return Err(MyShelfError::BackupCorrupted(
+                "у коллекции пустой идентификатор".into(),
+            ));
+        }
+        if !collection_ids.insert(collection.id.clone()) {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "дублирующийся идентификатор коллекции: {}",
+                collection.id
+            )));
+        }
+        let name = collection.name.trim();
+        if name.is_empty() {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "у коллекции {} пустое название",
+                collection.id
+            )));
+        }
+        if name.len() > 80 {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "название коллекции {} длиннее 80 символов",
+                collection.id
+            )));
+        }
+        if !collection_names.insert(name.to_lowercase()) {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "дублирующееся название коллекции: {}",
+                collection.name
+            )));
+        }
+        if collection.position < 0 {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "отрицательная позиция коллекции: {}",
+                collection.id
+            )));
+        }
+    }
+    let mut collection_pairs = std::collections::HashSet::new();
+    for link in &backup.collection_items {
+        if !collection_ids.contains(link.collection_id.as_str()) {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "связь ссылается на отсутствующую коллекцию: {}",
+                link.collection_id
+            )));
+        }
+        if !item_ids.contains(link.item_id.as_str()) {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "связь коллекции ссылается на отсутствующее произведение: {}",
+                link.item_id
+            )));
+        }
+        if !collection_pairs.insert((link.collection_id.clone(), link.item_id.clone())) {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "дублирующаяся связь коллекции {} и произведения {}",
+                link.collection_id, link.item_id
+            )));
+        }
+        if link.position < 0 {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "отрицательная позиция элемента коллекции: {}",
+                link.collection_id
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -630,6 +912,111 @@ fn insert_action_tx(tx: &rusqlite::Transaction<'_>, action: &UserAction) -> Resu
     Ok(())
 }
 
+/// Обложка, которую можно встроить в копию: файл лежит в локальном кеше
+/// рядом с БД и читается. Нечитаемый файл не должен ронять весь экспорт:
+/// запись сохранится, обложка останется прежней.
+fn embeddable_cover(cache_dir: &Path, raw_cover: Option<&str>) -> Option<(String, String)> {
+    let raw_path = raw_cover?;
+    let path = PathBuf::from(raw_path);
+    if !path.starts_with(cache_dir) || !path.is_file() {
+        return None;
+    }
+    let file_name = path.file_name().and_then(|n| n.to_str())?.to_string();
+    let bytes = std::fs::read(&path).ok()?;
+    Some((file_name, base64_encode(&bytes)))
+}
+
+/// Проверка встроенного файла обложки: имя — только basename (без путей),
+/// base64 корректен, размер в допустимых пределах.
+fn decode_cover_file(file_name: &str, data_base64: &str) -> Result<Vec<u8>> {
+    let name = PathBuf::from(file_name);
+    if name.file_name().and_then(|n| n.to_str()) != Some(file_name) {
+        return Err(MyShelfError::BackupCorrupted(
+            "недопустимое имя файла обложки".into(),
+        ));
+    }
+    let bytes = base64_decode(data_base64)?;
+    if bytes.is_empty() || bytes.len() > 15 * 1024 * 1024 {
+        return Err(MyShelfError::BackupCorrupted(
+            "недопустимый размер файла обложки".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Абсолютные пути в кеш обложек другого компьютера (перенос профиля
+/// Windows) не должны становиться ложными рабочими путями: если файла
+/// нет, путь очищается — интерфейс покажет заглушку. Относительные пути
+/// и URL не трогаются; существующие файлы сохраняют свой путь.
+fn sanitize_stale_cover_paths(backup: &mut Backup) {
+    for item in &mut backup.items {
+        if item.cover.as_deref().is_some_and(is_stale_cache_path) {
+            item.cover = None;
+        }
+    }
+    for collection in &mut backup.collections {
+        if collection.cover.as_deref().is_some_and(is_stale_cache_path) {
+            collection.cover = None;
+        }
+    }
+}
+
+fn is_stale_cache_path(raw: &str) -> bool {
+    let path = Path::new(raw);
+    path.is_absolute()
+        && path
+            .components()
+            .any(|component| component.as_os_str() == "cover_cache")
+        && !path.exists()
+}
+
+fn insert_collection_tx(
+    tx: &rusqlite::Transaction<'_>,
+    collection: &BackupCollection,
+) -> Result<()> {
+    let created = if collection.created_at.trim().is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        collection.created_at.clone()
+    };
+    let updated = if collection.updated_at.trim().is_empty() {
+        created.clone()
+    } else {
+        collection.updated_at.clone()
+    };
+    tx.execute(
+        "INSERT INTO collections (id, name, description, cover, position, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            collection.id,
+            collection.name.trim(),
+            collection.description,
+            collection.cover,
+            collection.position,
+            created,
+            updated,
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_collection_item_tx(
+    tx: &rusqlite::Transaction<'_>,
+    link: &BackupCollectionItem,
+) -> Result<()> {
+    let added = if link.added_at.trim().is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        link.added_at.clone()
+    };
+    tx.execute(
+        "INSERT INTO collection_items (collection_id, item_id, added_at, position)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![link.collection_id, link.item_id, added, link.position],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub mod tests {
     #[test]
@@ -675,9 +1062,11 @@ pub mod tests {
         });
         let json = repo.export_backup().unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["version"], 2, "формат копии v2");
+        assert_eq!(parsed["version"], 3, "формат копии v3");
         assert!(parsed.get("eventCalendarEntries").is_some());
         assert!(parsed.get("userEvents").is_some());
+        assert!(parsed.get("collections").is_some());
+        assert!(parsed.get("collectionItems").is_some());
 
         // Новая БД → импорт → данные совпадают.
         let restored = Repository::open_in_memory().unwrap();
@@ -971,5 +1360,422 @@ pub mod tests {
             0,
             "битая обложка не меняет базу"
         );
+    }
+
+    // ---- Формат v3: коллекции и связи ----
+
+    use crate::dto::CollectionInput;
+
+    fn collection_input(name: &str, description: Option<&str>) -> CollectionInput {
+        CollectionInput {
+            name: name.into(),
+            description: description.map(str::to_string),
+            cover: None,
+        }
+    }
+
+    /// Полный цикл: коллекции с описанием, пустая коллекция, несколько
+    /// элементов и их порядок переживают экспорт → импорт.
+    #[test]
+    fn v3_collections_round_trip() {
+        let repo = repo_with(|repo| {
+            let a = repo.create_item(&sample_payload("Первое")).unwrap();
+            let b = repo.create_item(&sample_payload("Второе")).unwrap();
+            let c = repo.create_item(&sample_payload("Третье")).unwrap();
+            let marathon = repo
+                .create_collection(&collection_input("Марафон", Some("Осень 2026")))
+                .unwrap();
+            repo.create_collection(&collection_input("Пустая", None))
+                .unwrap();
+            repo.add_item_to_collection(&marathon.id, &c.id).unwrap();
+            repo.add_item_to_collection(&marathon.id, &a.id).unwrap();
+            repo.add_item_to_collection(&marathon.id, &b.id).unwrap();
+        });
+        let json = repo.export_backup().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["version"], 3);
+        assert_eq!(parsed["collections"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["collectionItems"].as_array().unwrap().len(), 3);
+
+        let restored = Repository::open_in_memory().unwrap();
+        let result = restored.import_backup(&json).unwrap();
+        assert_eq!(result.imported_collections, 2);
+        let collections = restored.list_collections().unwrap();
+        assert_eq!(collections.len(), 2);
+        let marathon = collections
+            .iter()
+            .find(|c| c.name == "Марафон")
+            .expect("коллекция восстановлена");
+        assert_eq!(marathon.description.as_deref(), Some("Осень 2026"));
+        assert_eq!(marathon.item_count, 3);
+        assert!(!marathon.created_at.is_empty());
+        let empty = collections
+            .iter()
+            .find(|c| c.name == "Пустая")
+            .expect("пустая коллекция восстановлена");
+        assert_eq!(empty.item_count, 0);
+
+        // Порядок элементов — как при экспорте (позиции добавления).
+        let source_order: Vec<String> = repo
+            .get_collection(&marathon.id)
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.title.clone())
+            .collect();
+        let restored_order: Vec<String> = restored
+            .get_collection(&marathon.id)
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.title.clone())
+            .collect();
+        assert_eq!(restored_order, source_order);
+        assert_eq!(restored_order, vec!["Третье", "Первое", "Второе"]);
+
+        // Повторный экспорт сохраняет коллекции и связи.
+        let json2 = restored.export_backup().unwrap();
+        let backup2: Backup = serde_json::from_str(&json2).unwrap();
+        assert_eq!(backup2.collections.len(), 2);
+        assert_eq!(backup2.collection_items.len(), 3);
+    }
+
+    /// Порядок элементов задаётся позицией, а не временем: одинаковые
+    /// added_at не ломают порядок после восстановления.
+    #[test]
+    fn v3_collection_order_uses_position_with_equal_added_at() {
+        let repo = repo_with(|repo| {
+            let a = repo.create_item(&sample_payload("А")).unwrap();
+            let b = repo.create_item(&sample_payload("Б")).unwrap();
+            let col = repo
+                .create_collection(&collection_input("Порядок", None))
+                .unwrap();
+            repo.add_item_to_collection(&col.id, &a.id).unwrap();
+            repo.add_item_to_collection(&col.id, &b.id).unwrap();
+            // Одинаковые added_at, позиции разные.
+            repo.conn()
+                .execute(
+                    "UPDATE collection_items SET added_at = '2026-01-01T00:00:00Z'",
+                    [],
+                )
+                .unwrap();
+        });
+        let col_id = repo.list_collections().unwrap()[0].id.clone();
+        let json = repo.export_backup().unwrap();
+        let restored = Repository::open_in_memory().unwrap();
+        restored.import_backup(&json).unwrap();
+        let titles: Vec<String> = restored
+            .get_collection(&col_id)
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.title.clone())
+            .collect();
+        assert_eq!(titles, vec!["А", "Б"]);
+    }
+
+    /// Копия v2 не содержит коллекций: существующие коллекции сохраняются,
+    /// связи восстанавливаются для произведений, присутствующих в копии.
+    #[test]
+    fn v2_import_preserves_existing_collections() {
+        let repo = repo_with(|repo| {
+            let a = repo.create_item(&sample_payload("Остаётся")).unwrap();
+            let z = repo.create_item(&sample_payload("Исчезнет")).unwrap();
+            let keep = repo
+                .create_collection(&collection_input("Сохранить", None))
+                .unwrap();
+            let drop = repo
+                .create_collection(&collection_input("Осиротеть", None))
+                .unwrap();
+            repo.add_item_to_collection(&keep.id, &a.id).unwrap();
+            repo.add_item_to_collection(&drop.id, &z.id).unwrap();
+        });
+        let kept_id = repo
+            .list_items(&Default::default())
+            .unwrap()
+            .into_iter()
+            .find(|i| i.title == "Остаётся")
+            .unwrap()
+            .id;
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        legacy["version"] = serde_json::json!(2);
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("collections");
+        obj.remove("collectionItems");
+        obj.remove("collectionCoverImages");
+        // В копии только одно из двух произведений.
+        obj["items"] = serde_json::json!([obj["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == kept_id)
+            .unwrap()
+            .clone()]);
+
+        repo.import_backup(&legacy.to_string()).unwrap();
+        let collections = repo.list_collections().unwrap();
+        assert_eq!(collections.len(), 2, "коллекции не потеряны при импорте v2");
+        let keep = collections.iter().find(|c| c.name == "Сохранить").unwrap();
+        assert_eq!(
+            keep.item_count, 1,
+            "связь с произведением из копии восстановлена"
+        );
+        let orphan = collections.iter().find(|c| c.name == "Осиротеть").unwrap();
+        assert_eq!(orphan.item_count, 0, "связь с удалённым произведением ушла");
+    }
+
+    /// Копия v1 ведёт себя так же: коллекции сохраняются.
+    #[test]
+    fn v1_import_preserves_existing_collections() {
+        let repo = repo_with(|repo| {
+            let a = repo.create_item(&sample_payload("Запись")).unwrap();
+            let col = repo
+                .create_collection(&collection_input("Старая", None))
+                .unwrap();
+            repo.add_item_to_collection(&col.id, &a.id).unwrap();
+        });
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        legacy["version"] = serde_json::json!(1);
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("collections");
+        obj.remove("collectionItems");
+        obj.remove("collectionCoverImages");
+        repo.import_backup(&legacy.to_string()).unwrap();
+        let collections = repo.list_collections().unwrap();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0].item_count, 1);
+    }
+
+    /// Ссылка на неизвестное произведение ломает копию целиком: ни коллекции,
+    /// ни библиотека не меняются.
+    #[test]
+    fn v3_unknown_item_reference_rejected_without_changes() {
+        let repo = repo_with(|repo| {
+            let a = repo.create_item(&sample_payload("Целое")).unwrap();
+            let col = repo
+                .create_collection(&collection_input("Целая", None))
+                .unwrap();
+            repo.add_item_to_collection(&col.id, &a.id).unwrap();
+        });
+        let mut bad: serde_json::Value =
+            serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        bad["collectionItems"][0]["itemId"] = serde_json::json!("несуществующий");
+        let err = repo.import_backup(&bad.to_string()).unwrap_err();
+        assert!(err.to_string().contains("отсутствующее произведение"));
+        assert_eq!(repo.list_items(&Default::default()).unwrap().len(), 1);
+        assert_eq!(repo.list_collections().unwrap()[0].item_count, 1);
+    }
+
+    #[test]
+    fn v3_duplicate_collection_id_rejected() {
+        let repo = repo_with(|repo| {
+            repo.create_item(&sample_payload("Запись")).unwrap();
+            repo.create_collection(&collection_input("Одна", None))
+                .unwrap();
+            repo.create_collection(&collection_input("Другая", None))
+                .unwrap();
+        });
+        let mut bad: serde_json::Value =
+            serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        bad["collections"][1]["id"] = bad["collections"][0]["id"].clone();
+        let err = repo.import_backup(&bad.to_string()).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("дублирующийся идентификатор коллекции"));
+        assert_eq!(repo.list_collections().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn v3_duplicate_collection_name_rejected_case_insensitive() {
+        let repo = repo_with(|repo| {
+            repo.create_item(&sample_payload("Запись")).unwrap();
+            repo.create_collection(&collection_input("Кино", None))
+                .unwrap();
+        });
+        let mut bad: serde_json::Value =
+            serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        let mut second = bad["collections"][0].clone();
+        second["id"] = serde_json::json!("col_duplicate");
+        second["name"] = serde_json::json!("кино");
+        bad["collections"].as_array_mut().unwrap().push(second);
+        let err = repo.import_backup(&bad.to_string()).unwrap_err();
+        assert!(err.to_string().contains("дублирующееся название коллекции"));
+        assert_eq!(repo.list_collections().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn v3_duplicate_collection_pair_rejected() {
+        let repo = repo_with(|repo| {
+            let a = repo.create_item(&sample_payload("Запись")).unwrap();
+            let col = repo
+                .create_collection(&collection_input("Коллекция", None))
+                .unwrap();
+            repo.add_item_to_collection(&col.id, &a.id).unwrap();
+        });
+        let mut bad: serde_json::Value =
+            serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        let link = bad["collectionItems"][0].clone();
+        bad["collectionItems"].as_array_mut().unwrap().push(link);
+        let err = repo.import_backup(&bad.to_string()).unwrap_err();
+        assert!(err.to_string().contains("дублирующаяся связь"));
+        assert_eq!(repo.list_collections().unwrap()[0].item_count, 1);
+    }
+
+    /// Связи с мягко удалёнными произведениями не экспортируются:
+    /// в копии не должно быть ссылок на отсутствующие записи.
+    #[test]
+    fn soft_deleted_item_links_not_exported() {
+        let repo = repo_with(|repo| {
+            let a = repo.create_item(&sample_payload("Удалённое")).unwrap();
+            repo.create_item(&sample_payload("Активное")).unwrap();
+            let col = repo
+                .create_collection(&collection_input("Коллекция", None))
+                .unwrap();
+            repo.add_item_to_collection(&col.id, &a.id).unwrap();
+            repo.delete_item(&a.id).unwrap();
+        });
+        let backup: Backup = serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        assert_eq!(backup.collections.len(), 1);
+        assert!(backup.collection_items.is_empty());
+        let restored = Repository::open_in_memory().unwrap();
+        restored
+            .import_backup(&repo.export_backup().unwrap())
+            .unwrap();
+        assert_eq!(restored.list_collections().unwrap()[0].item_count, 0);
+    }
+
+    /// Обложка коллекции из локального кеша встраивается в копию и
+    /// восстанавливается в кеш новой машины байт в байт.
+    #[test]
+    fn v3_collection_cover_round_trip_through_real_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("cover_cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cover_bytes: Vec<u8> = (0..=255u8).cycle().take(2048).collect();
+        let cover_path = cache_dir.join("col-cover.jpg");
+        std::fs::write(&cover_path, &cover_bytes).unwrap();
+        let col_id;
+        {
+            let repo = Repository::open(&dir.path().join("myshelf.db")).unwrap();
+            repo.create_item(&sample_payload("Запись")).unwrap();
+            let col = repo
+                .create_collection(&CollectionInput {
+                    name: "С обложкой".into(),
+                    description: None,
+                    cover: Some(cover_path.to_string_lossy().into_owned()),
+                })
+                .unwrap();
+            col_id = col.id;
+        }
+        let repo = Repository::open(&dir.path().join("myshelf.db")).unwrap();
+        let json = repo.export_backup().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let covers = parsed["collectionCoverImages"].as_array().unwrap();
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers[0]["collectionId"], col_id);
+        assert_eq!(covers[0]["fileName"], "col-cover.jpg");
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let restored = Repository::open(&dir2.path().join("myshelf.db")).unwrap();
+        restored.import_backup(&json).unwrap();
+        let collections = restored.list_collections().unwrap();
+        assert_eq!(collections.len(), 1);
+        let restored_path = PathBuf::from(collections[0].cover.as_deref().unwrap());
+        assert!(
+            restored_path.starts_with(dir2.path().join("cover_cache")),
+            "путь обложки указывает в кеш новой машины: {restored_path:?}"
+        );
+        assert_eq!(std::fs::read(&restored_path).unwrap(), cover_bytes);
+    }
+
+    /// Перенос на другой профиль Windows: абсолютные пути старого кеша,
+    /// которых нет на новой машине, не становятся ложными рабочими путями.
+    #[test]
+    fn stale_cache_paths_cleared_on_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_cache = dir.path().join("cover_cache");
+        let missing_item_cover = old_cache.join("gone.jpg");
+        let missing_col_cover = old_cache.join("gone-col.jpg");
+        let outside = dir.path().join("outside.jpg");
+        std::fs::write(&outside, b"existing outside cache").unwrap();
+        {
+            let repo = Repository::open(&dir.path().join("myshelf.db")).unwrap();
+            repo.create_item(&ItemPayload {
+                title: Some("С битым путём".into()),
+                item_type: Some("movie".into()),
+                cover: Some(Some(missing_item_cover.to_string_lossy().into_owned())),
+                status: Some("want".into()),
+                priority: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+            repo.create_item(&ItemPayload {
+                title: Some("Внешний файл".into()),
+                item_type: Some("movie".into()),
+                cover: Some(Some(outside.to_string_lossy().into_owned())),
+                status: Some("want".into()),
+                priority: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+            repo.create_collection(&CollectionInput {
+                name: "Битая обложка".into(),
+                description: None,
+                cover: Some(missing_col_cover.to_string_lossy().into_owned()),
+            })
+            .unwrap();
+        }
+        let repo = Repository::open(&dir.path().join("myshelf.db")).unwrap();
+        let json = repo.export_backup().unwrap();
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let restored = Repository::open(&dir2.path().join("myshelf.db")).unwrap();
+        restored.import_backup(&json).unwrap();
+        let items = restored.list_items(&Default::default()).unwrap();
+        let broken = items.iter().find(|i| i.title == "С битым путём").unwrap();
+        assert_eq!(broken.cover, None, "несуществующий путь кеша очищен");
+        let external = items.iter().find(|i| i.title == "Внешний файл").unwrap();
+        assert_eq!(
+            external.cover.as_deref(),
+            Some(outside.to_string_lossy().as_ref()),
+            "существующий файл вне кеша сохраняет путь"
+        );
+        let collections = restored.list_collections().unwrap();
+        assert_eq!(collections[0].cover, None, "путь обложки коллекции очищен");
+    }
+
+    /// Битая встроенная обложка коллекции ломает импорт целиком: ни файлов,
+    /// ни изменений в БД.
+    #[test]
+    fn invalid_collection_cover_aborts_import_without_partial_files() {
+        let repo = repo_with(|repo| {
+            repo.create_item(&sample_payload("Запись")).unwrap();
+            repo.create_collection(&collection_input("Коллекция", None))
+                .unwrap();
+        });
+        let mut bad: serde_json::Value =
+            serde_json::from_str(&repo.export_backup().unwrap()).unwrap();
+        let col_id = bad["collections"][0]["id"].clone();
+        bad["collectionCoverImages"] = serde_json::json!([
+            { "collectionId": col_id, "fileName": "../evil.jpg", "dataBase64": "aGVsbG8=" }
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let target = Repository::open(&dir.path().join("myshelf.db")).unwrap();
+        target.create_item(&sample_payload("Своё")).unwrap();
+        target
+            .create_collection(&collection_input("Своя", None))
+            .unwrap();
+        let result = target.import_backup(&bad.to_string());
+        assert!(result.is_err());
+        let cache = dir.path().join("cover_cache");
+        let files = std::fs::read_dir(&cache)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(files, 0, "ни один файл не должен быть записан");
+        assert_eq!(target.list_items(&Default::default()).unwrap().len(), 1);
+        assert_eq!(target.list_collections().unwrap().len(), 1);
+        assert_eq!(target.list_collections().unwrap()[0].name, "Своя");
     }
 }

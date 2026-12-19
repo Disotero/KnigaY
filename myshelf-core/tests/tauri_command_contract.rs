@@ -115,6 +115,19 @@ fn all_tauri_command_bodies_run_against_core() {
     let backup = repo.export_backup().unwrap();
     assert!(backup.contains("MyShelf"));
 
+    // get_recommendation_history / clear_recommendation_history.
+    let history = repo.recommendation_history(200).unwrap();
+    assert!(history.iter().any(|e| e.kind == "shown"));
+    let removed = repo.clear_recommendation_history().unwrap();
+    assert!(removed > 0);
+    let after = repo.recommendation_history(200).unwrap();
+    assert!(
+        after
+            .iter()
+            .all(|e| e.kind != "shown" && e.kind != "refreshed"),
+        "очистка убирает только показы и обновления подборки"
+    );
+
     // create_item_from_catalog (offline-ветка).
     let dir = tempfile::tempdir().unwrap();
     let config = CatalogConfig {
