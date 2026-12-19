@@ -67,7 +67,9 @@ impl From<reqwest::Error> for MyShelfError {
         } else if err.is_connect() {
             MyShelfError::Network("нет соединения с каталогом".into())
         } else {
-            MyShelfError::Catalog(err.to_string())
+            // without_url: текст ошибки reqwest содержит полный URL,
+            // включая api_key — в интерфейс и логи ключ попадать не должен.
+            MyShelfError::Catalog(err.without_url().to_string())
         }
     }
 }

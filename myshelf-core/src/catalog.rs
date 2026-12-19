@@ -914,7 +914,7 @@ async fn tmdb_search(
         })?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {}", e.without_url())))?;
 
     let results = response
         .get("results")
@@ -952,7 +952,7 @@ async fn cinemeta_search(
         .error_for_status()?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {}", e.without_url())))?;
     let entries = response
         .get("metas")
         .and_then(|v| v.as_array())
@@ -1059,7 +1059,7 @@ async fn steam_search(urls: &CatalogUrls, query: &str) -> Result<Vec<CatalogItem
         .error_for_status()?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {}", e.without_url())))?;
     let entries = response
         .get("items")
         .and_then(|v| v.as_array())
@@ -1287,7 +1287,7 @@ async fn cinemeta_item_by_imdb(urls: &CatalogUrls, id: &str) -> Result<CatalogIt
         let body: serde_json::Value = response
             .json()
             .await
-            .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {e}")))?;
+            .map_err(|e| MyShelfError::CatalogParse(format!("Cinemeta: {}", e.without_url())))?;
         let Some(meta) = body.get("meta").cloned() else {
             continue;
         };
@@ -1381,7 +1381,7 @@ async fn steam_item_by_id(urls: &CatalogUrls, id: &str) -> Result<CatalogItem> {
         .error_for_status()?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Steam: {}", e.without_url())))?;
     let data = response
         .get(id)
         .and_then(|v| v.get("data"))
@@ -1474,7 +1474,7 @@ async fn tmdb_item_by_id(
         let entry: serde_json::Value = response
             .json()
             .await
-            .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {e}")))?;
+            .map_err(|e| MyShelfError::CatalogParse(format!("TMDB: {}", e.without_url())))?;
         let item_type = if kind == "tv" { "series" } else { "movie" };
         let parsed = tmdb_item_from_entry(&entry, item_type, &urls.tmdb_image_base);
         if !parsed.title.is_empty() {
@@ -1506,7 +1506,7 @@ async fn jikan_item_by_id(
         let body: serde_json::Value = response
             .json()
             .await
-            .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {e}")))?;
+            .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {}", e.without_url())))?;
         let Some(entry) = body.get("data").cloned() else {
             continue;
         };
@@ -1574,7 +1574,7 @@ async fn openlibrary_item_by_id(urls: &CatalogUrls, external_id: &str) -> Result
     let body: serde_json::Value = response
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {}", e.without_url())))?;
     let title = body
         .get("title")
         .and_then(|v| v.as_str())
@@ -1633,10 +1633,10 @@ async fn jikan_search(
         .send()
         .await?
         .error_for_status()
-        .map_err(|e| MyShelfError::Catalog(format!("Jikan ответил ошибкой: {e}")))?
+        .map_err(|e| MyShelfError::Catalog(format!("Jikan ответил ошибкой: {}", e.without_url())))?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Jikan: {}", e.without_url())))?;
 
     let entries = response
         .pointer("/data")
@@ -1772,10 +1772,12 @@ async fn openlibrary_search(urls: &CatalogUrls, query: &str) -> Result<Vec<Catal
         .send()
         .await?
         .error_for_status()
-        .map_err(|e| MyShelfError::Catalog(format!("Open Library ответил ошибкой: {e}")))?
+        .map_err(|e| {
+            MyShelfError::Catalog(format!("Open Library ответил ошибкой: {}", e.without_url()))
+        })?
         .json()
         .await
-        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {e}")))?;
+        .map_err(|e| MyShelfError::CatalogParse(format!("Open Library: {}", e.without_url())))?;
 
     let docs = response
         .get("docs")
