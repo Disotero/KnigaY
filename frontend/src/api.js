@@ -1084,8 +1084,7 @@ function demoRecommendations(s, context) {
 function demoRecommendationHistory(s, limit = 200) {
   const titles = new Map(s.items.map((i) => [i.id, i.title]));
   const days = Number(s.preferences?.recommendationHistoryDays ?? 90);
-  const cutoff =
-    days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : null;
+  const cutoff = days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : null;
   const actions = [...s.actions].sort((a, b) =>
     String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
   );
@@ -1098,9 +1097,7 @@ function demoRecommendationHistory(s, limit = 200) {
     if (isRecEvent && cutoff !== null && at < cutoff) continue;
     if (a.type === "recommendation_shown") {
       const ids = a.value?.itemIds || [];
-      const details = new Map(
-        (a.value?.items || []).map((d) => [d.id, d]),
-      );
+      const details = new Map((a.value?.items || []).map((d) => [d.id, d]));
       for (const id of ids) {
         if (!titles.has(id)) continue;
         const d = details.get(id);

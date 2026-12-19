@@ -1261,7 +1261,9 @@ async function handleClick(e) {
       const status = document.getElementById("update-status");
       const tauri = window.__TAURI__;
       if (!tauri || !tauri.updater) {
-        if (status) status.textContent = "Обновления работают в приложении, не в браузерном предпросмотре";
+        if (status)
+          status.textContent =
+            "Обновления работают в приложении, не в браузерном предпросмотре";
         return;
       }
       button.disabled = true;
@@ -1274,11 +1276,16 @@ async function handleClick(e) {
         }
         if (status) status.textContent = "Скачиваем " + update.version + "…";
         await update.downloadAndInstall();
-        if (status) status.textContent = "Версия " + update.version + " установлена — перезапускаемся";
+        if (status)
+          status.textContent =
+            "Версия " + update.version + " установлена — перезапускаемся";
         await new Promise((r) => setTimeout(r, 900));
         await tauri.process.relaunch();
       } catch (updateError) {
-        if (status) status.textContent = "Не получилось: " + String((updateError && updateError.message) || updateError);
+        if (status)
+          status.textContent =
+            "Не получилось: " +
+            String((updateError && updateError.message) || updateError);
         button.disabled = false;
       }
     } else if (action === "go-library") {
