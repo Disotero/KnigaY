@@ -16,7 +16,7 @@ use crate::dto::{ItemPayload, MediaItem, UserAction};
 use crate::error::{MyShelfError, Result};
 use crate::repository::Repository;
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 /// Все типы действий, известные приложению. Frontend использует те же
 /// имена (см. api.js: recordAction/shown/refresh) — расхождение
@@ -241,6 +241,9 @@ impl Repository {
             items.push(self.get_item(id)?);
         }
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        if self.shown_set_recently(&ids)? {
+            return Ok(None);
+        }
 
         let tx = self.conn().unchecked_transaction()?;
         let value = serde_json::json!({ "itemIds": ids });
@@ -253,6 +256,74 @@ impl Repository {
         )?;
         tx.commit()?;
         Ok(action)
+    }
+
+    /// Показ подборки с причинами и очками: история рекомендаций показывает
+    /// их без выдумывания. Формат value обратно совместим: алгоритм читает
+    /// `itemIds`, детали лежат в `items` и старыми копиями просто игнорируются.
+    pub fn record_shown_items_with_reasons(
+        &self,
+        shown: &[(String, String, f64)],
+    ) -> Result<Option<UserAction>> {
+        if shown.is_empty() {
+            return Ok(None);
+        }
+        let mut items: Vec<MediaItem> = Vec::with_capacity(shown.len());
+        for (id, _, _) in shown {
+            items.push(self.get_item(id)?);
+        }
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        if self.shown_set_recently(&ids)? {
+            return Ok(None);
+        }
+        let details: Vec<serde_json::Value> = shown
+            .iter()
+            .map(|(id, reason, score)| {
+                serde_json::json!({ "id": id, "reason": reason, "score": score.round() as i64 })
+            })
+            .collect();
+
+        let tx = self.conn().unchecked_transaction()?;
+        let value = serde_json::json!({ "itemIds": ids, "items": details });
+        let action = insert_action_dedup(
+            &tx,
+            None,
+            action_type::RECOMMENDATION_SHOWN,
+            Some(&value),
+            now(),
+        )?;
+        tx.commit()?;
+        Ok(action)
+    }
+
+    /// Дедуп показов — по набору произведений, а не по полному value:
+    /// повторный рендер того же набора (очки могли сдвинуться из-за штрафов
+    /// разнообразия) не плодит события в окне дедупликации.
+    fn shown_set_recently(&self, ids: &[&str]) -> Result<bool> {
+        let window_start = (now() - chrono::Duration::hours(DEDUP_WINDOW_HOURS)).to_rfc3339();
+        let last: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT value_json FROM user_actions
+                 WHERE action_type = ?1 AND created_at >= ?2
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+                params![action_type::RECOMMENDATION_SHOWN, window_start],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(json) = last else {
+            return Ok(false);
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
+            return Ok(false);
+        };
+        let previous: std::collections::HashSet<&str> = value
+            .get("itemIds")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let current: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        Ok(previous == current)
     }
 
     // ------------------------------------------------------------------

@@ -577,6 +577,17 @@ impl Repository {
             }
             prefs.hide_snoozed_days = days;
         }
+        if let Some(days) = patch
+            .get("recommendationHistoryDays")
+            .and_then(|v| v.as_i64())
+        {
+            if !(0..=3650).contains(&days) {
+                return Err(MyShelfError::Validation(
+                    "Срок хранения истории — от 0 (бессрочно) до 3650 дней".into(),
+                ));
+            }
+            prefs.recommendation_history_days = days;
+        }
         self.save_preferences(&prefs)?;
         Ok(prefs)
     }

@@ -99,6 +99,9 @@ pub struct Preferences {
     pub seasonal_calendar: bool,
     #[serde(default = "default_snooze_days")]
     pub hide_snoozed_days: i64,
+    /// Сколько дней хранить историю рекомендаций; 0 — бессрочно.
+    #[serde(default = "default_rec_history_days")]
+    pub recommendation_history_days: i64,
 }
 
 fn default_true() -> bool {
@@ -113,6 +116,10 @@ fn default_snooze_days() -> i64 {
     14
 }
 
+fn default_rec_history_days() -> i64 {
+    90
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Preferences {
@@ -122,8 +129,29 @@ impl Default for Preferences {
             use_time_of_day: true,
             seasonal_calendar: true,
             hide_snoozed_days: default_snooze_days(),
+            recommendation_history_days: default_rec_history_days(),
         }
     }
+}
+
+/// Запись истории рекомендаций: что советник предлагал, когда и почему,
+/// и что пользователь выбрал, пропустил, начал или завершил.
+/// Причина берётся только из реально записанного события — не выдумывается.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendationHistoryEntry {
+    pub id: String,
+    /// shown | refreshed | chosen | skipped | started | completed
+    pub kind: String,
+    pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<i64>,
 }
 
 /// Различает «поле отсутствует в JSON» (None) и «поле = null» (Some(None)).

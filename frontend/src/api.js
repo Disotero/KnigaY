@@ -1064,12 +1064,81 @@ function demoRecommendations(s, context) {
         id: uid("act"),
         itemId: null,
         type: "recommendation_shown",
-        value: { itemIds: ids },
+        value: {
+          itemIds: ids,
+          items: result.map((item) => ({
+            id: item.id,
+            reason: item.reason || "",
+            score: item.recommendationScore,
+          })),
+        },
         createdAt: nowISO(),
       });
     }
   }
   return result;
+}
+
+// История рекомендаций демо-режима: зеркало history.rs — только реальные
+// события, причины из записанного показа, срок хранения из настроек.
+function demoRecommendationHistory(s, limit = 200) {
+  const titles = new Map(s.items.map((i) => [i.id, i.title]));
+  const days = Number(s.preferences?.recommendationHistoryDays ?? 90);
+  const cutoff =
+    days > 0 ? Date.now() - days * 24 * 60 * 60 * 1000 : null;
+  const actions = [...s.actions].sort((a, b) =>
+    String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
+  );
+  const entries = [];
+  for (const a of actions) {
+    const at = new Date(a.createdAt || 0).getTime();
+    const isRecEvent =
+      a.type === "recommendation_shown" ||
+      a.type === "recommendations_refreshed";
+    if (isRecEvent && cutoff !== null && at < cutoff) continue;
+    if (a.type === "recommendation_shown") {
+      const ids = a.value?.itemIds || [];
+      const details = new Map(
+        (a.value?.items || []).map((d) => [d.id, d]),
+      );
+      for (const id of ids) {
+        if (!titles.has(id)) continue;
+        const d = details.get(id);
+        entries.push({
+          id: `${a.id}:${id}`,
+          kind: "shown",
+          at: a.createdAt,
+          itemId: id,
+          itemTitle: titles.get(id),
+          reason: d?.reason || null,
+          score: d?.score ?? null,
+        });
+      }
+    } else if (a.type === "recommendations_refreshed") {
+      entries.push({
+        id: a.id,
+        kind: "refreshed",
+        at: a.createdAt,
+        itemId: null,
+        itemTitle: null,
+        reason: null,
+        score: null,
+      });
+    } else if (["chosen", "skipped", "started", "completed"].includes(a.type)) {
+      if (!a.itemId || !titles.has(a.itemId)) continue;
+      entries.push({
+        id: a.id,
+        kind: a.type,
+        at: a.createdAt,
+        itemId: a.itemId,
+        itemTitle: titles.get(a.itemId),
+        reason: null,
+        score: null,
+      });
+    }
+    if (entries.length >= limit) break;
+  }
+  return entries.slice(0, limit);
 }
 
 function pushDemoAction(s, itemId, type, value = null) {
@@ -1516,9 +1585,29 @@ export const api = {
     });
   },
 
-  async getRecommendations(context = {}) {
-    if (this.isTauri()) return await invoke("get_recommendations", { context });
+  async getRecommendations(context = {}, requestId = null) {
+    if (this.isTauri())
+      return await invoke("get_recommendations", { context, requestId });
     return updateDemo((s) => demoRecommendations(s, context));
+  },
+
+  async getRecommendationHistory(limit = 200) {
+    if (this.isTauri())
+      return await invoke("get_recommendation_history", { limit });
+    return demoRecommendationHistory(getDemoState(), limit);
+  },
+
+  async clearRecommendationHistory() {
+    if (this.isTauri()) return await invoke("clear_recommendation_history");
+    return updateDemo((s) => {
+      const before = s.actions.length;
+      s.actions = s.actions.filter(
+        (a) =>
+          a.type !== "recommendation_shown" &&
+          a.type !== "recommendations_refreshed",
+      );
+      return before - s.actions.length;
+    });
   },
 
   // requestSeq — источник монотонных ID запросов каталога: frontend

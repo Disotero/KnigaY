@@ -85,6 +85,15 @@ const state = {
   addToCollectionItem: null,
   refetchingCover: false,
   repairingCovers: false,
+  // Советник: монотонный requestId защищает от устаревших ответов —
+  // результат применяется, только если запрос всё ещё последний.
+  recsRequestSeq: 0,
+  recsLoading: false,
+  recsError: "",
+  recsCancelled: false,
+  recHistory: [],
+  recHistoryLoading: false,
+  recHistoryError: "",
 };
 const view = document.getElementById("view");
 const modalRoot = document.getElementById("modal-root");
@@ -299,6 +308,30 @@ function greeting() {
 function getItem(id) {
   return state.items.find((x) => x.id === id);
 }
+// Точечное обновление: изменённая запись заменяется в состоянии, а не
+// перечитывается вся библиотека. Полная синхронизация (refresh) остаётся
+// безопасным fallback, если запись не найдена.
+function applyItemUpdate(updated) {
+  if (!updated || !updated.id) return false;
+  const idx = state.items.findIndex((x) => x.id === updated.id);
+  if (idx === -1) return false;
+  state.items[idx] = { ...state.items[idx], ...updated };
+  return true;
+}
+// Обновляет видимые строки «Продолжить» без перерисовки страницы.
+function patchProgressRows(item) {
+  const selector = `.progress-row[data-id="${CSS.escape(item.id)}"]`;
+  for (const row of document.querySelectorAll(selector)) {
+    row.outerHTML = progressRow(item);
+  }
+}
+async function refreshStatsOnly() {
+  try {
+    state.stats = await api.getStats();
+  } catch {
+    // Сводка обновится при следующей полной синхронизации.
+  }
+}
 function setNav() {
   bottomNav
     .querySelectorAll(".nav-item")
@@ -383,6 +416,7 @@ async function render() {
   else if (state.page === "progress") renderProgress();
   else if (state.page === "profile") renderProfile();
   else if (state.page === "events") await renderEvents();
+  else if (state.page === "recHistory") await renderRecHistory();
   // Порядок важен: сперва содержимое, затем сброс прокрутки и анимация.
   // Раньше класс page-in вешался до await — анимировался ещё старый экран,
   // а новый появлялся рывком на готовой прокрутке (жалоба №1).
@@ -486,7 +520,60 @@ async function handleEventSubmit(e) {
 }
 
 async function renderHome() {
-  state.recommendations = await api.getRecommendations(currentContext());
+  renderHomeMarkup();
+  await loadRecommendations();
+}
+
+// Запрос подбора с защитой от устаревших ответов: пока считается новый,
+// прежняя подборка остаётся на экране; отмена и ошибка видны в статусе.
+async function loadRecommendations() {
+  const seq = ++state.recsRequestSeq;
+  state.recsLoading = true;
+  state.recsError = "";
+  state.recsCancelled = false;
+  updateRecsStatus();
+  try {
+    const recs = await api.getRecommendations(currentContext(), seq);
+    if (seq !== state.recsRequestSeq) return; // устаревший ответ не применяем
+    state.recommendations = Array.isArray(recs) ? recs : [];
+    state.recsLoading = false;
+    if (state.page === "home") renderHomeMarkup();
+  } catch (err) {
+    if (seq !== state.recsRequestSeq) return;
+    state.recsLoading = false;
+    state.recsError = errorMessage(err, "Не удалось подобрать рекомендации");
+    updateRecsStatus();
+  }
+}
+
+function cancelRecommendations() {
+  if (!state.recsLoading) return;
+  // Ответ текущего расчёта станет устаревшим и не будет применён.
+  state.recsRequestSeq += 1;
+  state.recsLoading = false;
+  state.recsCancelled = true;
+  updateRecsStatus();
+}
+
+function recsStatusMarkup() {
+  if (state.recsLoading)
+    return `<div class="section-sub" id="recs-status">Подбираем… <button class="text-link" data-action="cancel-recs">Отмена</button></div>`;
+  if (state.recsError)
+    return `<div class="section-sub" id="recs-status">${esc(state.recsError)} <button class="text-link" data-action="retry-recs">Повторить</button></div>`;
+  if (state.recsCancelled)
+    return `<div class="section-sub" id="recs-status">Расчёт отменён — показана прежняя подборка. <button class="text-link" data-action="retry-recs">Подобрать заново</button></div>`;
+  return `<div class="section-sub" id="recs-status" hidden></div>`;
+}
+
+function updateRecsStatus() {
+  const el = document.getElementById("recs-status");
+  if (!el) return;
+  const wrap = document.createElement("div");
+  wrap.innerHTML = recsStatusMarkup();
+  el.replaceWith(wrap.firstElementChild);
+}
+
+function renderHomeMarkup() {
   const featured =
     state.recommendations[0] || state.items.find((x) => x.status === "want");
   const started = state.items.filter(
@@ -524,6 +611,7 @@ async function renderHome() {
     )
     .join("")}</div></div></section>
   ${sectionHead("Подобрали для тебя", "refresh-recs", "По жанрам, времени и твоим действиям")}
+  ${recsStatusMarkup()}
   ${horizontalCards(otherRecs, "Пока нечего рекомендовать")}
   ${state.seasonal?.active ? renderAdvent(state.seasonal) : ""}
   ${started.length ? `<section class="section">${sectionHead("Продолжить", "go-progress", "Вернись к тому, что уже начал")}${started.slice(0, 3).map(progressRow).join("")}</section>` : ""}
@@ -721,6 +809,63 @@ function renderProgress() {
   view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты уже начал смотреть или читать</div></div></div>${items.length ? `<div class="progress-list">${items.map(progressRow).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("play", 28)}</div><strong>Пока нечего продолжать</strong><p>Когда начнёшь смотреть или читать что-то из библиотеки, оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="go-library">Открыть полку</button></div>`}
   <section class="section">${sectionHead("Недавно завершено", "go-completed")}${horizontalCards(state.items.filter((x) => x.status === "completed").slice(0, 6))}</section>`;
 }
+const REC_HISTORY_KINDS = {
+  shown: "Предложено",
+  refreshed: "Подборка обновлена",
+  chosen: "Выбрано",
+  skipped: "Пропущено",
+  started: "Начато",
+  completed: "Завершено",
+};
+async function renderRecHistory() {
+  state.recHistoryLoading = true;
+  state.recHistoryError = "";
+  renderRecHistoryMarkup();
+  try {
+    state.recHistory = await api.getRecommendationHistory(300);
+  } catch (err) {
+    state.recHistoryError = errorMessage(err, "Не удалось загрузить историю");
+    state.recHistory = [];
+  }
+  state.recHistoryLoading = false;
+  if (state.page === "recHistory") renderRecHistoryMarkup();
+}
+function renderRecHistoryMarkup() {
+  const days = Number(state.preferences.recommendationHistoryDays ?? 90);
+  const entries = state.recHistory;
+  const rows = entries
+    .map((e) => {
+      const label = REC_HISTORY_KINDS[e.kind] || e.kind;
+      const date = new Date(e.at);
+      const when = isNaN(date.getTime())
+        ? e.at
+        : date.toLocaleString("ru-RU", {
+            day: "numeric",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+      const title = e.itemTitle
+        ? `<b class="rec-history-title" data-action="detail" data-id="${esc(e.itemId)}" style="cursor:pointer">${esc(e.itemTitle)}</b>`
+        : `<b>${esc(label)}</b>`;
+      const reason = e.reason ? `<small>${esc(e.reason)}</small>` : "";
+      const score =
+        e.score != null ? `<span class="chip active">${e.score}</span>` : "";
+      return `<div class="setting-row"><div>${title}<small>${esc(label)} · ${esc(when)}</small>${reason}</div>${score}</div>`;
+    })
+    .join("");
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">История рекомендаций</h1><div class="page-caption">Что советник предлагал и что ты решил — данные остаются локально</div></div><button class="btn btn-small" data-action="go-profile">Профиль</button></div>
+  <div class="settings-group"><h3>ХРАНЕНИЕ</h3><div class="setting-row"><div>Срок хранения<small>Старые показы и обновления подборки убираются автоматически</small></div><select id="rec-retention">${[30, 90, 180, 365, 0].map((v) => `<option value="${v}" ${days === v ? "selected" : ""}>${v === 0 ? "Бессрочно" : `${v} дней`}</option>`).join("")}</select></div><div class="setting-row"><div>Очистить историю<small>Удалить показы и обновления подборки; оценки и прогресс останутся</small></div><button class="btn btn-small btn-danger" data-action="clear-rec-history">Очистить</button></div></div>
+  ${
+    state.recHistoryLoading
+      ? `<div class="loading">Загружаем историю…</div>`
+      : state.recHistoryError
+        ? `<div class="empty-state"><strong>${esc(state.recHistoryError)}</strong><button class="btn btn-small" data-action="retry-rec-history">Повторить</button></div>`
+        : entries.length
+          ? `<div class="settings-group"><h3>СОБЫТИЯ</h3>${rows}</div>`
+          : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 28)}</div><strong>История пока пуста</strong><p>Здесь появятся предложения советника и твои решения по ним.</p></div>`
+  }`;
+}
 function renderProfile() {
   const s = state.stats || {};
   const genres = [
@@ -751,7 +896,7 @@ function renderProfile() {
   }
   ${state.collections.length ? `<div class="settings-group"><h3>КОЛЛЕКЦИИ</h3>${state.collections.map((c) => `<div class="setting-row"><div>${esc(c.name)}<small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><button class="btn btn-small" data-action="open-collection" data-id="${esc(c.id)}">Открыть</button></div>`).join("")}</div>` : ""}
   <div class="settings-group"><h3>ЖАНРОВЫЕ ПРЕДПОЧТЕНИЯ</h3><div class="chip-row">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div><div class="section-sub" style="margin-top:7px">Учитываются при формировании рекомендаций. Оценки постепенно корректируют профиль.</div></div>
-  <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div></div>
+  <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div><div class="setting-row"><div>История рекомендаций<small>Что предлагалось, по каким причинам и что ты решил</small></div><button class="btn btn-small" data-action="open-rec-history">Открыть</button></div></div>
   <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
   <div class="settings-group"><h3>ОБНОВЛЕНИЯ</h3><div class="setting-row"><div>Проверить обновления<small>Новая версия скачивается, ставится сама, и приложение перезапустится</small></div><button class="btn btn-small" data-action="check-updates" id="check-updates-btn">Проверить</button></div><div class="section-sub" id="update-status" style="margin-top:5px">Обновления подписаны и проверяются автоматически</div></div>
   <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
@@ -1184,6 +1329,31 @@ async function handleClick(e) {
       });
       await renderHome();
       notify("Подборка обновлена");
+    } else if (action === "cancel-recs") {
+      cancelRecommendations();
+    } else if (action === "retry-recs") {
+      await loadRecommendations();
+    } else if (action === "open-rec-history") {
+      state.page = "recHistory";
+      await render();
+    } else if (action === "go-profile") {
+      state.page = "profile";
+      await render();
+    } else if (action === "retry-rec-history") {
+      await renderRecHistory();
+    } else if (action === "clear-rec-history") {
+      const ok = await confirmDialog(
+        "Очистить историю рекомендаций? Оценки, прогресс и статусы не пострадают.",
+        "Очистить",
+      );
+      if (!ok) return;
+      try {
+        await api.clearRecommendationHistory();
+        await renderRecHistory();
+        notify("История рекомендаций очищена");
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось очистить историю"));
+      }
     } else if (action === "type-filter") {
       state.libraryType = button.dataset.value;
       syncLibraryFilters("type", state.libraryType);
@@ -1846,6 +2016,15 @@ async function handleChange(e) {
   if (e.target.id === "sort-select") {
     state.sort = e.target.value;
     updateLibraryResults();
+  } else if (e.target.id === "rec-retention") {
+    try {
+      state.preferences = await api.updatePreferences({
+        recommendationHistoryDays: Number(e.target.value),
+      });
+      notify("Срок хранения истории сохранён");
+    } catch (err) {
+      notify(errorMessage(err, "Не удалось сохранить настройку"));
+    }
   } else if (e.target.matches("[data-setting]")) {
     const key = e.target.dataset.setting;
     state.preferences = await api.updatePreferences({
@@ -1986,7 +2165,14 @@ const progressAutoSave = {
     this.saved = progress;
     api
       .updateProgress(item.id, progress)
-      .then(() => refresh())
+      .then(async (updated) => {
+        if (applyItemUpdate(updated)) {
+          patchProgressRows(updated);
+          await refreshStatsOnly();
+        } else {
+          await refresh();
+        }
+      })
       .catch((err) => {
         console.warn("Не удалось сохранить прогресс при закрытии", err);
       });
@@ -1997,10 +2183,15 @@ const progressAutoSave = {
     if (!item || !progress || !this.isDirty(progress)) return;
     this.saved = progress;
     try {
-      await api.updateProgress(item.id, progress);
-      // Обновляем состояние без перерисовки модалки: ввод не должен
-      // «отскакивать» и терять фокус.
-      await refresh();
+      const updated = await api.updateProgress(item.id, progress);
+      // Обновляем только эту запись и зависимые сводки, без перечитывания
+      // всей библиотеки; модалка не перерисовывается — фокус остаётся.
+      if (applyItemUpdate(updated)) {
+        patchProgressRows(updated);
+        await refreshStatsOnly();
+      } else {
+        await refresh();
+      }
       state.selectedItem = getItem(item.id) || state.selectedItem;
       if (toastText) notify(toastText);
     } catch (err) {

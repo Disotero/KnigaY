@@ -7,7 +7,7 @@ use myshelf_core::clock::Clock;
 use myshelf_core::dto::{
     Bootstrap, CatalogItem, Collection, CollectionInput, CollectionWithItems, EventCalendar,
     EventInfo, EventPayload, ImportResult, ItemFilters, ItemPayload, MediaItem, Preferences,
-    RecommendationContext, Stats, TagInfo,
+    RecommendationContext, RecommendationHistoryEntry, Stats, TagInfo,
 };
 use myshelf_core::error::{MyShelfError, Result};
 use myshelf_core::repository::Repository;
@@ -20,6 +20,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct AppState {
     repo: Mutex<Repository>,
     config: Mutex<CatalogConfig>,
+    /// Последний запрошенный requestId подбора: устаревший расчёт не
+    /// фиксирует показ и не применяется поверх более нового запроса.
+    recs_latest: std::sync::atomic::AtomicU64,
 }
 
 fn repo<'a>(state: &'a State<'a, AppState>) -> Result<std::sync::MutexGuard<'a, Repository>> {
@@ -199,12 +202,42 @@ fn record_action(
 
 // ---- Рекомендации ----
 
-#[tauri::command]
+/// Асинхронная команда: расчёт подбора идёт вне основного потока, а
+/// `request_id` защищает от устаревших ответов — показ фиксируется только
+/// для последнего запроса, frontend применяет только свой результат.
+#[tauri::command(async)]
 fn get_recommendations(
     state: State<AppState>,
     context: Option<RecommendationContext>,
+    request_id: Option<u64>,
 ) -> Result<Vec<MediaItem>> {
-    repo(&state)?.recommendations(&context.unwrap_or_default(), 8)
+    use std::sync::atomic::Ordering;
+    if let Some(id) = request_id {
+        state.recs_latest.store(id, Ordering::SeqCst);
+    }
+    let record_shown = match request_id {
+        Some(id) => state.recs_latest.load(Ordering::SeqCst) == id,
+        None => true,
+    };
+    repo(&state)?.recommendations_with_clock(
+        &context.unwrap_or_default(),
+        8,
+        &Clock::Local,
+        record_shown,
+    )
+}
+
+#[tauri::command]
+fn get_recommendation_history(
+    state: State<AppState>,
+    limit: Option<i64>,
+) -> Result<Vec<RecommendationHistoryEntry>> {
+    repo(&state)?.recommendation_history(limit.unwrap_or(200))
+}
+
+#[tauri::command]
+fn clear_recommendation_history(state: State<AppState>) -> Result<i64> {
+    repo(&state)?.clear_recommendation_history()
 }
 
 // ---- Событийные календари (PROMPT §3) ----
@@ -724,6 +757,7 @@ pub fn run() {
             app.manage(AppState {
                 repo: Mutex::new(repository),
                 config: Mutex::new(config),
+                recs_latest: std::sync::atomic::AtomicU64::new(0),
             });
 
             // Явно назначаем окну иконку из bundle-конфигурации.
@@ -760,6 +794,8 @@ pub fn run() {
             update_progress,
             record_action,
             get_recommendations,
+            get_recommendation_history,
+            clear_recommendation_history,
             get_active_events,
             get_event_calendar,
             get_seasonal_calendar,

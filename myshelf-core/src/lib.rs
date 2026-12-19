@@ -13,6 +13,7 @@ pub mod collections;
 pub mod dto;
 pub mod error;
 pub mod events;
+pub mod history;
 pub mod migrations;
 pub mod recommendations;
 pub mod repository;

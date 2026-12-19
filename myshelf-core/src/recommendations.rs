@@ -244,10 +244,21 @@ impl Repository {
         let mut result = result;
         result.truncate(8);
 
-        // Фиксация показа — одна запись со списком ID, rate-limited внутри.
+        // Фиксация показа — одна запись со списком ID, причинами и очками
+        // (история рекомендаций показывает их без выдумывания), rate-limited
+        // внутри.
         if record_shown && !result.is_empty() {
-            let ids: Vec<String> = result.iter().map(|i| i.id.clone()).collect();
-            self.record_shown_items(&ids)?;
+            let shown: Vec<(String, String, f64)> = result
+                .iter()
+                .map(|item| {
+                    (
+                        item.id.clone(),
+                        item.reason.clone().unwrap_or_default(),
+                        item.recommendation_score.unwrap_or(0.0),
+                    )
+                })
+                .collect();
+            self.record_shown_items_with_reasons(&shown)?;
         }
         Ok(result)
     }
@@ -257,6 +268,9 @@ impl Repository {
     pub fn bootstrap(&self) -> Result<crate::dto::Bootstrap> {
         let items = self.list_items(&crate::dto::ItemFilters::default())?;
         let preferences = self.get_preferences()?;
+        // Срок хранения истории рекомендаций: старые показы/обновления
+        // убираются при старте. Ошибка чистки не мешает запуску.
+        let _ = self.prune_recommendation_history(preferences.recommendation_history_days);
         let stats = self.stats()?;
         let clock = Clock::Local;
         let events = self.active_events_with_clock(&clock)?;
