@@ -74,12 +74,24 @@ jobs:
             }
           }
           $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
-          if ($config.productName -ne "KnigaY" -or $config.version -ne "1.2.9" -or $config.app.windows[0].title -ne "KnigaY") {
-            throw "Tauri app name or version is not KnigaY 1.2.9."
+          if ($config.productName -ne "KnigaY" -or $config.app.windows[0].title -ne "KnigaY") {
+            throw "Tauri app name is not KnigaY."
           }
           $package = Get-Content "frontend/package.json" -Raw | ConvertFrom-Json
-          if ($package.name -ne "knigay-frontend" -or $package.version -ne "1.2.9") {
-            throw "Frontend package name or version is incorrect."
+          if ($package.name -ne "knigay-frontend") {
+            throw "Frontend package name is incorrect."
+          }
+          # Версия не хардкодится: tauri.conf.json и frontend/package.json должны
+          # совпадать между собой, а на теге v* — с тегом. Иначе каждая новая
+          # версия ломала бы CI (как ломала v1.3.0 константа «1.2.9»).
+          if ($config.version -ne $package.version) {
+            throw "Version mismatch: tauri.conf.json $($config.version) != frontend/package.json $($package.version)."
+          }
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tagVersion = "$env:GITHUB_REF" -replace '^refs/tags/v', ''
+            if ($config.version -ne $tagVersion) {
+              throw "Tag v$tagVersion does not match app version $($config.version)."
+            }
           }
 
       - name: Fix frontend formatting
