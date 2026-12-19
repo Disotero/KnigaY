@@ -507,6 +507,8 @@ pub struct ImportResult {
     pub success: bool,
     pub imported_items: i64,
     pub imported_actions: i64,
+    /// Коллекции, восстановленные из копии (формат v3); для v1/v2 — 0.
+    pub imported_collections: i64,
     pub message: String,
 }
 

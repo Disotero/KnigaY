@@ -2033,8 +2033,27 @@ export const api = {
     const data = JSON.parse(jsonText);
     if (!Array.isArray(data.items))
       throw new Error("Файл не похож на резервную копию KnigaY");
+    // Копия backend-формата v3 хранит связи отдельным списком
+    // collectionItems; демо-состояние — itemIds внутри коллекции.
+    const links = Array.isArray(data.collectionItems)
+      ? data.collectionItems
+      : null;
+    const collections = (
+      Array.isArray(data.collections) ? data.collections : []
+    ).map((c) =>
+      links
+        ? {
+            ...c,
+            itemIds: links
+              .filter((l) => l.collectionId === c.id)
+              .sort((a, b) => (a.position || 0) - (b.position || 0))
+              .map((l) => l.itemId),
+          }
+        : c,
+    );
     saveDemoState({
       ...data,
+      collections,
       userEvents: data.userEvents || [],
       eventEntries: data.eventEntries || {},
       actions: data.actions || [],
