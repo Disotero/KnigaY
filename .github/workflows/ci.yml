@@ -200,7 +200,10 @@ jobs:
           if (-not $files) {
             throw "Tauri build completed but no .exe or .msi installers were found."
           }
-          $expectedPrefix = "KnigaY_1.2.9_"
+          # Префикс имени установщика — из версии приложения, не хардкодом:
+          # константа «1.2.9» падала на каждом новом релизе.
+          $appVersion = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $expectedPrefix = "KnigaY_${appVersion}_"
           $wrongNames = $files | Where-Object { -not $_.Name.StartsWith($expectedPrefix, [StringComparison]::OrdinalIgnoreCase) }
           if ($wrongNames) {
             throw "Installer filename must start with $expectedPrefix. Actual: $($wrongNames.Name -join ', ')"
