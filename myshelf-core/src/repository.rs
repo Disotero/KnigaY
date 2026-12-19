@@ -660,6 +660,19 @@ impl Repository {
         Ok(count)
     }
 
+    /// Удаляет просроченные записи кеша каталогов. При чтении кеш
+    /// фильтруется по created_at, но сами строки не удалялись никогда —
+    /// таблица росла с каждым уникальным запросом. Возвращает число
+    /// удалённых строк. Вызывается при старте приложения.
+    pub fn cleanup_catalog_cache(&self, max_age_hours: i64) -> Result<usize> {
+        let cutoff = (Utc::now() - chrono::Duration::hours(max_age_hours)).to_rfc3339();
+        let deleted = self.conn.execute(
+            "DELETE FROM catalog_cache WHERE created_at < ?1",
+            params![cutoff],
+        )?;
+        Ok(deleted)
+    }
+
     // ---- статистика ----
 
     pub fn stats(&self) -> Result<Stats> {

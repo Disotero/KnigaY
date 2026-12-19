@@ -1564,10 +1564,14 @@ async function catalogSearch(queryOverride = null) {
       query !== state.catalogQuery.trim()
     )
       return;
-    state.catalogResults = mergeCatalogResults(
-      state.catalogResults,
-      Array.isArray(results) ? results : [],
-    );
+    // Итоговый список из backend — авторитетный: он объединяет кеш и все
+    // партии, отсортирован и уже без кросс-провайдерных дубликатов (один
+    // фильм от Cinemeta и TMDB — одна карточка). Стриминговые карточки
+    // были живым превью до его готовности, поэтому заменяем, а не дописываем.
+    const finalList = Array.isArray(results) ? results : [];
+    state.catalogResults = finalList.length
+      ? mergeCatalogResults(finalList, [])
+      : mergeCatalogResults(state.catalogResults, []);
     if (!state.catalogResults.length) {
       state.catalogSearchError = "Ничего не найдено. Попробуй другое название.";
     }

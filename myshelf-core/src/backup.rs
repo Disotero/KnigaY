@@ -6,9 +6,12 @@ use crate::error::{MyShelfError, Result};
 use crate::repository::Repository;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const BACKUP_FORMAT_VERSION: i64 = 2;
+
+/// Сколько страховочных копий БД держать рядом с базой при импорте.
+const SNAPSHOT_KEEP_COUNT: usize = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,7 +397,43 @@ impl Repository {
         ));
         self.conn()
             .backup(rusqlite::DatabaseName::Main, &backup_path, None)?;
+        // Ротация: страховочные копии создавались при каждом импорте и
+        // никогда не удалялись — полный дубликат БД за каждый откат.
+        rotate_snapshots(path, SNAPSHOT_KEEP_COUNT);
         Ok(())
+    }
+}
+
+/// Держит последние `keep` файлов `myshelf.backup-*` рядом с базой,
+/// старые удаляет. Формат метки `%Y%m%d%H%M%S` сортируется лексикографически.
+pub(crate) fn rotate_snapshots(db_path: &str, keep: usize) {
+    let Some(dir) = Path::new(db_path).parent() else {
+        return;
+    };
+    let Some(stem) = Path::new(db_path).file_stem().and_then(|s| s.to_str()) else {
+        return;
+    };
+    let prefix = format!("{stem}.backup-");
+    let mut snapshots: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with(&prefix))
+                    .unwrap_or(false)
+            })
+            .collect(),
+        Err(_) => return,
+    };
+    if snapshots.len() <= keep {
+        return;
+    }
+    snapshots.sort();
+    let excess = snapshots.len() - keep;
+    for stale in &snapshots[..excess] {
+        let _ = std::fs::remove_file(stale);
     }
 }
 

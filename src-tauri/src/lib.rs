@@ -529,15 +529,15 @@ async fn search_catalog(
 
 /// Сборка смешанного списка из партий провайдеров: релевантность
 /// названия (точное совпадение → префикс → остальное), дедупликация
-/// provider:provider_id, максимум 30 записей — как в поиске до кеша.
+/// provider:provider_id + кросс-провайдерная (один фильм от Cinemeta
+/// и TMDB — одна карточка), максимум 30 записей — как в поиске до кеша.
 fn finalize_combined(batches: &[catalog::ProviderBatch], query: &str) -> Vec<CatalogItem> {
     let mut combined: Vec<CatalogItem> = batches
         .iter()
         .flat_map(|batch| batch.items.iter().cloned())
         .collect();
     catalog::sort_catalog_results(&mut combined, query);
-    let mut seen = std::collections::HashSet::new();
-    combined.retain(|item| seen.insert(format!("{}:{}", item.provider, item.provider_id)));
+    catalog::dedup_catalog_results(&mut combined);
     combined.truncate(30);
     combined
 }
@@ -584,10 +584,14 @@ struct CoverRefetchOutcome {
 /// frontend через серию таких вызовов.
 #[tauri::command]
 async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<CoverRefetchOutcome> {
-    let (provider, external_id) = {
+    let (provider, external_id, item_type) = {
         let repository = repo(&state)?;
         let item = repository.get_item(&id)?;
-        (item.external_provider.clone(), item.external_id.clone())
+        (
+            item.external_provider.clone(),
+            item.external_id.clone(),
+            item.item_type.clone(),
+        )
     };
     let (Some(provider), Some(external_id)) = (provider, external_id) else {
         // Без внешнего ID перезапрос невозможен — запись не трогаем.
@@ -598,7 +602,14 @@ async fn refetch_item_cover(state: State<'_, AppState>, id: String) -> Result<Co
         });
     };
     let config = { config(&state)?.clone() };
-    let cover = catalog::refetch_cover(&config, &provider, &external_id, &id).await?;
+    let cover = catalog::refetch_cover(
+        &config,
+        &provider,
+        &external_id,
+        &id,
+        Some(item_type.as_str()),
+    )
+    .await?;
     let repository = repo(&state)?;
     match cover {
         Some(local_path) => {
@@ -704,6 +715,12 @@ pub fn run() {
             let db_path = dir.join("myshelf.db");
             let repository = Repository::open(&db_path)?;
             let config = CatalogConfig::load(&dir);
+            // Разовая чистка просроченного кеша каталогов при старте:
+            // таблица росла с каждым уникальным поиском и не удалялась.
+            // Ошибка чистки не мешает запуску — это только кеш.
+            if let Err(error) = repository.cleanup_catalog_cache(SEARCH_CACHE_HOURS) {
+                eprintln!("catalog cache cleanup failed: {error}");
+            }
             app.manage(AppState {
                 repo: Mutex::new(repository),
                 config: Mutex::new(config),
