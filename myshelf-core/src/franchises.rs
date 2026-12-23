@@ -385,7 +385,7 @@ pub mod tests {
     /// Карточка франшизы: состав, пользовательский порядок, части отмечены.
     #[test]
     fn franchise_crud_and_ordering() {
-        let repo = repo_with(|repo| {
+        repo_with(|repo| {
             let dune1 = repo.create_item(&item("Дюна", "movie")).unwrap();
             let dune2 = repo
                 .create_item(&item("Дюна: Часть вторая", "movie"))
@@ -484,7 +484,7 @@ pub mod tests {
     /// Валидация: пустое название, неизвестный режим порядка, чужие ID.
     #[test]
     fn franchise_validation() {
-        let repo = repo_with(|repo| {
+        repo_with(|repo| {
             let m = repo.create_item(&item("Фильм", "movie")).unwrap();
             assert!(repo
                 .create_franchise(&FranchiseInput {
@@ -547,7 +547,7 @@ pub mod tests {
     /// Связь произведения с франшизами для карточки произведения.
     #[test]
     fn franchises_of_item_lists_membership() {
-        let repo = repo_with(|repo| {
+        repo_with(|repo| {
             let m = repo.create_item(&item("Alien", "movie")).unwrap();
             let f1 = repo
                 .create_franchise(&FranchiseInput {
