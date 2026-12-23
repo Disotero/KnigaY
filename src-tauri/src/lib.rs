@@ -222,6 +222,16 @@ fn unhide_item(state: State<AppState>, id: String) -> Result<bool> {
     Ok(true)
 }
 
+// ---- Статистика (Этап F) ----
+
+#[tauri::command]
+fn get_stats_detailed(
+    state: State<AppState>,
+    period: String,
+) -> Result<myshelf_core::dto::StatsDetailed> {
+    repo(&state)?.stats_detailed(&period)
+}
+
 // ---- Франшизы (Этап E) ----
 
 #[tauri::command]
@@ -930,6 +940,7 @@ pub fn run() {
             set_item_feedback,
             get_hidden_items,
             unhide_item,
+            get_stats_detailed,
             list_franchises,
             get_franchise,
             create_franchise,

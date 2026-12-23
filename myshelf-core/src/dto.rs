@@ -118,6 +118,54 @@ pub struct ProgressChange {
     pub changed_at: String,
 }
 
+/// Жанровое распределение статистики (Этап F).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsGenreCount {
+    pub genre: String,
+    pub count: i64,
+}
+
+/// Точка месячного ряда: оценки и/или завершения (Этап F).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsMonthPoint {
+    pub month: String,
+    pub count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completions: Option<i64>,
+}
+
+/// Развёрнутая статистика за период (Этап F). Все показатели честные:
+/// время — только из известных данных, главы манги — аппроксимация по
+/// максимальной достигнутой главе.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsDetailed {
+    /// Метка периода: «12.2026», «Q4 2026», «2026», «Всё время».
+    pub period: String,
+    pub completed_by_type: std::collections::BTreeMap<String, i64>,
+    pub watched_movies: i64,
+    pub watched_videos: i64,
+    pub games_completed: i64,
+    pub books_finished: i64,
+    /// Прочитано глав манги (максимальная достигнутая, минус база до периода).
+    pub manga_chapters: i64,
+    pub genre_distribution: Vec<StatsGenreCount>,
+    pub rating_dynamics: Vec<StatsMonthPoint>,
+    /// Известные минуты по типам (movie/video/game), только если данные есть.
+    pub time_by_type: std::collections::BTreeMap<String, i64>,
+    pub total_completed: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_genre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_rating: Option<f64>,
+}
+
 /// Франшиза / серия / вселенная (Этап E). Связи ручные, исправляемые.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
