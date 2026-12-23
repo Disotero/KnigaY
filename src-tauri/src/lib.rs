@@ -52,6 +52,21 @@ fn get_bootstrap(state: State<AppState>) -> Result<Bootstrap> {
     repo(&state)?.bootstrap()
 }
 
+/// Раздел «Продолжить» (Этап B).
+#[tauri::command]
+fn get_continue_items(state: State<AppState>) -> Result<Vec<myshelf_core::dto::ContinueEntry>> {
+    repo(&state)?.continue_items()
+}
+
+/// История значимых изменений прогресса записи (Этап A).
+#[tauri::command]
+fn get_progress_history(
+    state: State<AppState>,
+    id: String,
+) -> Result<Vec<myshelf_core::dto::ProgressChange>> {
+    repo(&state)?.progress_history(&id)
+}
+
 #[tauri::command]
 fn list_items(state: State<AppState>, filters: Option<ItemFilters>) -> Result<Vec<MediaItem>> {
     repo(&state)?.list_items(&filters.unwrap_or_default())
@@ -772,6 +787,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
+            get_continue_items,
+            get_progress_history,
             list_items,
             create_item,
             update_item,

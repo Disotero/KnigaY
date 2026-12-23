@@ -10,6 +10,7 @@ pub mod backup;
 pub mod catalog;
 pub mod clock;
 pub mod collections;
+pub mod continue_list;
 pub mod dto;
 pub mod error;
 pub mod events;

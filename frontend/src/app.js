@@ -94,6 +94,8 @@ const state = {
   recHistory: [],
   recHistoryLoading: false,
   recHistoryError: "",
+  // Раздел «Продолжить» (Этап B): последние загруженные записи.
+  continueEntries: [],
 };
 const view = document.getElementById("view");
 const modalRoot = document.getElementById("modal-root");
@@ -114,6 +116,12 @@ const ICON_PATHS = {
   play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
 };
+// Дата «YYYY-MM-DD» из RFC 3339 для input[type=date]; пусто — без даты.
+function dateOnly(raw) {
+  if (!raw) return "";
+  const str = String(raw);
+  return str.length >= 10 ? str.slice(0, 10) : "";
+}
 function uiIcon(name, size = 20) {
   const path = ICON_PATHS[name];
   return path
@@ -320,9 +328,23 @@ function applyItemUpdate(updated) {
 }
 // Обновляет видимые строки «Продолжить» без перерисовки страницы.
 function patchProgressRows(item) {
-  const selector = `.progress-row[data-id="${CSS.escape(item.id)}"]`;
+  // Строки главной/полки — компактный формат progressRow.
+  const selector = `.progress-row[data-id="${CSS.escape(item.id)}"]:not(.continue-row)`;
   for (const row of document.querySelectorAll(selector)) {
     row.outerHTML = progressRow(item);
+  }
+  // Страница «Продолжить»: обновляем строку с новыми сводкой/процентом/датой.
+  const entry = state.continueEntries.find((e) => e.item.id === item.id);
+  if (entry) {
+    const continueEl = document.querySelector(
+      `.continue-row[data-id="${CSS.escape(item.id)}"]`,
+    );
+    if (continueEl) {
+      entry.item = item;
+      entry.progressPercent = continuePercent(item);
+      entry.progressSummary = continueSummary(item);
+      continueEl.outerHTML = continueRow(entry);
+    }
   }
 }
 async function refreshStatsOnly() {
@@ -802,12 +824,71 @@ function collectionModalForm(existing = null, forItemId = null) {
    <div class="field full"><label>Описание</label><input name="description" value="${esc(c.description || "")}" placeholder="Необязательно"></div>
   </div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">Отмена</button><button type="submit" class="btn btn-primary">${existing ? "Сохранить" : "Создать"}</button></div></form>`);
 }
-function renderProgress() {
-  const items = state.items.filter((x) =>
-    ["in_progress", "paused"].includes(x.status),
-  );
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты уже начал смотреть или читать</div></div></div>${items.length ? `<div class="progress-list">${items.map(progressRow).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("play", 28)}</div><strong>Пока нечего продолжать</strong><p>Когда начнёшь смотреть или читать что-то из библиотеки, оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="go-library">Открыть полку</button></div>`}
+async function renderProgress() {
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты начал и не закончил — в одном месте</div></div></div><div id="continue-list"><div class="loading">Загружаем…</div></div>
   <section class="section">${sectionHead("Недавно завершено", "go-completed")}${horizontalCards(state.items.filter((x) => x.status === "completed").slice(0, 6))}</section>`;
+  let entries = [];
+  let error = "";
+  try {
+    entries = (await api.getContinueItems()) || [];
+  } catch (err) {
+    error = errorMessage(err, "Не удалось загрузить список");
+  }
+  if (state.page !== "progress") return;
+  const list = document.getElementById("continue-list");
+  if (!list) return;
+  if (error) {
+    list.innerHTML = `<div class="empty-state"><strong>${esc(error)}</strong><button class="btn btn-small" data-action="retry-continue">Повторить</button></div>`;
+    return;
+  }
+  if (!entries.length) {
+    state.continueEntries = [];
+    list.innerHTML = `<div class="empty-state"><div class="empty-icon">${uiIcon("play", 28)}</div><strong>Пока нечего продолжать</strong><p>Когда начнёшь смотреть или читать что-то из библиотеки, оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="go-library">Открыть полку</button></div>`;
+    return;
+  }
+  state.continueEntries = entries;
+  list.innerHTML = `<div class="progress-list">${entries
+    .map(continueRow)
+    .join("")}</div>`;
+}
+
+// Строка раздела «Продолжить» (Этап B): честный прогресс, дата последнего
+// взаимодействия и быстрые действия. Завершённые и брошенные сюда не попадают.
+function continueRow(entry) {
+  const item = entry.item;
+  const pct = entry.progressPercent;
+  const when = entry.lastInteractionAt
+    ? new Date(entry.lastInteractionAt)
+    : null;
+  const whenText =
+    when && !isNaN(when.getTime())
+      ? when.toLocaleDateString("ru-RU", {
+          day: "numeric",
+          month: "short",
+        })
+      : "";
+  const bar = pct != null ? Math.max(4, Math.min(100, pct)) : null;
+  return `<div class="progress-row continue-row" data-action="detail" data-id="${esc(item.id)}">
+    <div class="cover"><img src="${cover(item)}" alt=""></div>
+    <div class="progress-info">
+      <b>${esc(item.title)}</b>
+      <small>${esc(entry.progressSummary)}</small>
+      <div class="continue-progress">${
+        bar != null
+          ? `<i style="width:${bar}%"></i>`
+          : `<i class="continue-progress-unknown" style="width:18%"></i>`
+      }</div>
+      <small class="continue-when">${whenText ? `Было ${esc(whenText)}` : ""}${pct != null ? ` · ${pct}%` : ""}</small>
+    </div>
+    <div class="continue-actions" onclick="event.stopPropagation()">
+      <button class="btn btn-primary btn-small" data-action="continue-item" data-id="${esc(item.id)}" title="Продолжить">Продолжить</button>
+      <button class="btn btn-small" data-action="detail" data-id="${esc(item.id)}">Прогресс</button>
+      <button class="btn btn-small" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button>
+      <button class="btn btn-small" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button>
+      <button class="btn btn-small btn-danger" data-action="drop-item" data-id="${esc(item.id)}">Бросить</button>
+    </div>
+    <span class="chevron">›</span>
+  </div>`;
 }
 const REC_HISTORY_KINDS = {
   shown: "Предложено",
@@ -1209,12 +1290,41 @@ function openDetail(item) {
   state.rating = Number(item.rating || 0);
   const progress = item.progress || {};
   let progressFields = "";
-  if (["series", "anime"].includes(item.type))
-    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Сезон</label><input id="progress-season" type="number" min="1" value="${esc(progress.season || 1)}"></div><div class="field"><label>Серия</label><input id="progress-episode" type="number" min="1" value="${esc(progress.episode || 1)}"></div></div>`;
+  if (item.type === "series")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Сезон</label><input id="progress-season" type="number" min="1" value="${esc(progress.season || 1)}"></div><div class="field"><label>Серия</label><input id="progress-episode" type="number" min="1" value="${esc(progress.episode || 1)}"></div><div class="field"><label>Просмотрено серий всего</label><input id="progress-episodes-watched" type="number" min="0" value="${esc(progress.episodesWatched || 0)}"></div></div>`;
+  else if (item.type === "anime")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Сезон</label><input id="progress-season" type="number" min="1" value="${esc(progress.season || 1)}"></div><div class="field"><label>Серия</label><input id="progress-episode" type="number" min="1" value="${esc(progress.episode || 1)}"></div></div><label class="check-row" style="margin-top:8px"><input id="progress-season-completed" type="checkbox" ${progress.seasonCompleted ? "checked" : ""}> Текущий сезон завершён</label>`;
   else if (item.type === "manga")
-    progressFields = `<div class="field" style="margin-top:10px"><label>Последняя прочитанная глава</label><input id="progress-chapter" type="number" min="0" value="${esc(progress.chapter || 0)}"></div>`;
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Глава</label><input id="progress-chapter" type="number" min="0" value="${esc(progress.chapter || 0)}"></div><div class="field"><label>Том</label><input id="progress-volume" type="number" min="0" value="${esc(progress.volume || 0)}"></div></div>`;
   else if (item.type === "book")
     progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Страница</label><input id="progress-page" type="number" min="0" value="${esc(progress.page || 0)}"></div><div class="field"><label>Процент</label><input id="progress-percent" type="number" min="0" max="100" value="${esc(progress.percent || 0)}"></div></div>`;
+  else if (item.type === "movie")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><label class="check-row"><input id="progress-watched" type="checkbox" ${progress.watched ? "checked" : ""}> Просмотрен</label><div class="field"><label>Дата просмотра</label><input id="progress-watched-at" type="date" value="${esc(dateOnly(progress.watchedAt))}"></div><div class="field"><label>Повторные просмотры</label><input id="progress-replays" type="number" min="0" value="${esc(progress.replays || 0)}"></div></div>`;
+  else if (item.type === "video")
+    progressFields = `<label class="check-row" style="margin-top:10px"><input id="progress-watched" type="checkbox" ${progress.watched ? "checked" : ""}> Просмотрено</label><div class="field" style="margin-top:8px"><label>Дата просмотра</label><input id="progress-watched-at" type="date" value="${esc(dateOnly(progress.watchedAt))}"></div><div class="field" style="margin-top:8px"><label>Заметка</label><textarea id="progress-note" placeholder="Что это было">${esc(progress.note || "")}</textarea></div>`;
+  else if (item.type === "game")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Статус прохождения</label><select id="progress-play-status">${[
+      "not_started",
+      "playing",
+      "on_hold",
+      "completed",
+      "abandoned",
+      "completed_100",
+    ]
+      .map((v) => {
+        const labels = {
+          not_started: "Не начата",
+          playing: "Проходится",
+          on_hold: "Приостановлена",
+          completed: "Пройдена",
+          abandoned: "Заброшена",
+          completed_100: "Пройдена на 100%",
+        };
+        return `<option value="${v}" ${(progress.playStatus || "playing") === v ? "selected" : ""}>${labels[v]}</option>`;
+      })
+      .join(
+        "",
+      )}</select></div><div class="field"><label>Часов (примерно)</label><input id="progress-hours" type="number" min="0" step="0.5" value="${esc(progress.hoursPlayed ?? "")}"></div><div class="field"><label>Начата</label><input id="progress-started-at" type="date" value="${esc(dateOnly(progress.startedAt))}"></div><div class="field"><label>Завершена</label><input id="progress-completed-at" type="date" value="${esc(dateOnly(progress.completedAt))}"></div></div><div class="field" style="margin-top:8px"><label>Заметка о прогрессе</label><textarea id="progress-note" placeholder="Где ты сейчас в игре">${esc(progress.note || "")}</textarea></div>`;
   openModal(`<div class="modal-head"><h2>О произведении</h2><button class="close-btn" data-action="close-modal"></button></div>
   <div class="detail-layout"><div class="detail-cover">${coverPreview(item, "detail-cover-image")}</div><div><h3 class="detail-title">${esc(item.title)}</h3><div class="detail-meta">${esc(metadata(item))}</div><div class="detail-desc">${esc(item.description || "Описание не добавлено.")}</div><div class="tag-list">${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}${(item.tags || []).map((t) => `<span class="tag" style="opacity:.8">#${esc(t)}</span>`).join("")}</div><div class="modal-note">Статус: ${esc(statusLabel(item.status))}${item.rating ? ` · Твоя оценка: ${item.rating}/10` : ""}</div></div></div>
   <div class="detail-actions"><button class="btn btn-primary" data-action="start-item" data-id="${esc(item.id)}">${item.status === "in_progress" ? "Продолжить" : "Начать"}</button><button class="btn" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button><button class="btn" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button><button class="btn" data-action="skip-item" data-id="${esc(item.id)}">Не сейчас</button></div>
@@ -1447,6 +1557,23 @@ async function handleClick(e) {
       await api.startItem(item.id, extra);
       await afterItemChange();
       notify("Перемещено в «Продолжить»");
+    } else if (action === "continue-item" && item) {
+      const extra = {};
+      if (["series", "anime"].includes(item.type))
+        extra.progress = item.progress || { season: 1, episode: 1 };
+      if (item.type === "manga")
+        extra.progress = item.progress || { chapter: 0 };
+      if (item.type === "book")
+        extra.progress = item.progress || { page: 0, percent: 0 };
+      await api.startItem(item.id, extra);
+      await afterItemChange();
+      notify("Продолжаем");
+    } else if (action === "drop-item" && item) {
+      await api.setStatus(item.id, "dropped");
+      await afterItemChange();
+      notify("Помечено как брошенное — всегда можно вернуть в полке");
+    } else if (action === "retry-continue") {
+      await render();
     } else if (action === "complete-item" && item) {
       await api.completeItem(item.id);
       await refresh();
@@ -2100,47 +2227,91 @@ const progressAutoSave = {
   timer: null,
   saved: null,
   inputIds:
-    "#progress-season,#progress-episode,#progress-chapter,#progress-page,#progress-percent",
+    "#progress-season,#progress-episode,#progress-chapter,#progress-volume,#progress-page,#progress-percent,#progress-episodes-watched,#progress-watched,#progress-watched-at,#progress-replays,#progress-season-completed,#progress-play-status,#progress-started-at,#progress-completed-at,#progress-hours,#progress-note",
   collect() {
     const item = state.selectedItem;
     if (!item) return null;
     const progress = { ...(item.progress || {}) };
+    const num = (id, fallback) =>
+      Number(document.getElementById(id)?.value || "") || fallback;
+    const dateVal = (id) => {
+      const raw = document.getElementById(id)?.value || "";
+      return raw.length >= 10 ? `${raw}T12:00:00Z` : null;
+    };
     if (["series", "anime"].includes(item.type)) {
       progress.season = Math.max(
         1,
-        Number(document.getElementById("progress-season")?.value || 0) ||
-          progress.season ||
-          1,
+        num("progress-season", progress.season || 1),
       );
       progress.episode = Math.max(
         1,
-        Number(document.getElementById("progress-episode")?.value || 0) ||
-          progress.episode ||
-          1,
+        num("progress-episode", progress.episode || 1),
       );
+      if (item.type === "series") {
+        const watched = document.getElementById("progress-episodes-watched");
+        progress.episodesWatched = Math.max(
+          0,
+          Number(watched?.value || "") || 0,
+        );
+      }
+      if (item.type === "anime") {
+        progress.seasonCompleted = Boolean(
+          document.getElementById("progress-season-completed")?.checked,
+        );
+      }
     } else if (item.type === "manga") {
       progress.chapter = Math.max(
         0,
-        Number(document.getElementById("progress-chapter")?.value || 0) ||
-          progress.chapter ||
-          0,
+        num("progress-chapter", progress.chapter || 0),
       );
+      const volume = document.getElementById("progress-volume")?.value || "";
+      progress.volume = volume === "" ? null : Math.max(0, Number(volume));
     } else if (item.type === "book") {
-      progress.page = Math.max(
-        0,
-        Number(document.getElementById("progress-page")?.value || 0) ||
-          progress.page ||
-          0,
-      );
+      progress.page = Math.max(0, num("progress-page", progress.page || 0));
       progress.percent = Math.min(
         100,
-        Math.max(
-          0,
-          Number(document.getElementById("progress-percent")?.value || 0) ||
-            progress.percent ||
-            0,
-        ),
+        Math.max(0, num("progress-percent", progress.percent || 0)),
       );
+    } else if (item.type === "movie") {
+      const watchedEl = document.getElementById("progress-watched");
+      const watched = Boolean(watchedEl?.checked);
+      progress.watched = watched;
+      const at = dateVal("progress-watched-at");
+      if (watched) {
+        if (at) progress.watchedAt = at;
+        else delete progress.watchedAt;
+        progress.replays = Math.max(
+          0,
+          num("progress-replays", progress.replays || 0),
+        );
+      } else {
+        // Непросмотренный фильм не может хранить дату просмотра.
+        delete progress.watchedAt;
+        progress.replays = 0;
+      }
+    } else if (item.type === "video") {
+      progress.watched = Boolean(
+        document.getElementById("progress-watched")?.checked,
+      );
+      const at = dateVal("progress-watched-at");
+      if (at) progress.watchedAt = at;
+      else delete progress.watchedAt;
+      const note = document.getElementById("progress-note")?.value;
+      progress.note = note && note.trim() ? note.trim() : null;
+    } else if (item.type === "game") {
+      const status = document.getElementById("progress-play-status")?.value;
+      if (status) progress.playStatus = status;
+      const started = dateVal("progress-started-at");
+      if (started) progress.startedAt = started;
+      else delete progress.startedAt;
+      const completed = dateVal("progress-completed-at");
+      if (completed) progress.completedAt = completed;
+      else delete progress.completedAt;
+      const hoursRaw = document.getElementById("progress-hours")?.value || "";
+      progress.hoursPlayed =
+        hoursRaw === "" ? null : Math.max(0, Number(hoursRaw));
+      const note = document.getElementById("progress-note")?.value;
+      progress.note = note && note.trim() ? note.trim() : null;
     } else {
       return null;
     }

@@ -1551,13 +1551,55 @@ export const api = {
       return deepCopy(item);
     });
   },
+  // Раздел «Продолжить» (Этап B): незавершённое со сводкой и датами.
+  async getContinueItems() {
+    if (this.isTauri()) return await invoke("get_continue_items");
+    const s = getDemoState();
+    const live = s.items.filter((x) => !x.deletedAt);
+    const worthy = live.filter((item) => {
+      if (item.type === "game") {
+        if (["in_progress", "paused"].includes(item.status)) return true;
+        return ["playing", "on_hold"].includes(item.progress?.playStatus || "");
+      }
+      return ["in_progress", "paused"].includes(item.status);
+    });
+    const entries = worthy.map((item) => ({
+      item: deepCopy(item),
+      progressPercent: continuePercent(item),
+      progressSummary: continueSummary(item),
+      lastInteractionAt:
+        item.lastInteractionAt || item.updatedAt || item.addedAt,
+    }));
+    entries.sort((a, b) =>
+      (b.lastInteractionAt || "").localeCompare(a.lastInteractionAt || ""),
+    );
+    return entries;
+  },
+  async getProgressHistory(id) {
+    if (this.isTauri()) return await invoke("get_progress_history", { id });
+    const s = getDemoState();
+    return s.actions
+      .filter((a) => a.itemId === id && a.type === "progress_updated")
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((a) => ({
+        from: null,
+        to: a.value || null,
+        changedAt: a.createdAt,
+      }));
+  },
   async updateProgress(id, progress) {
     if (this.isTauri())
       return await invoke("update_progress", { id, progress });
     return updateDemo((s) => {
       const item = demoItem(s, id);
-      item.progress = { ...(item.progress || {}), ...progress };
+      const merged = { ...(item.progress || {}) };
+      for (const [key, value] of Object.entries(progress)) {
+        if (value === null || value === undefined) delete merged[key];
+        else merged[key] = value;
+      }
+      item.progress = merged;
       item.updatedAt = nowISO();
+      item.lastInteractionAt = nowISO();
       pushDemoAction(s, id, "progress_updated", progress);
       return deepCopy(item);
     });
@@ -2149,6 +2191,76 @@ export const api = {
   },
 };
 
+// Этап B (demo): честный процент и сводка прогресса для раздела «Продолжить».
+function continuePercent(item) {
+  const p = item.progress || {};
+  const clamp = (v) => Math.max(0, Math.min(100, v));
+  if (item.type === "book") {
+    if (typeof p.percent === "number") return clamp(p.percent);
+    if (typeof p.page === "number" && item.pages > 0)
+      return clamp(Math.round((p.page * 100) / item.pages));
+    return null;
+  }
+  if (item.type === "manga") {
+    if (typeof p.chapter === "number" && item.totalChapters > 0)
+      return clamp(Math.round((p.chapter * 100) / item.totalChapters));
+    return null;
+  }
+  if (item.type === "series" || item.type === "anime") {
+    if (typeof p.episode === "number" && item.totalEpisodes > 0)
+      return clamp(Math.round((p.episode * 100) / item.totalEpisodes));
+    return null;
+  }
+  return null;
+}
+function continueSummary(item) {
+  const p = item.progress || {};
+  switch (item.type) {
+    case "movie":
+      return p.watched ? "Просмотрен" : "Не просмотрен";
+    case "series": {
+      const base = `Сезон ${p.season || 1} · серия ${p.episode || 1}`;
+      if (typeof p.episodesWatched === "number" && item.totalEpisodes)
+        return `${base} · всего серий ${p.episodesWatched}/${item.totalEpisodes}`;
+      return base;
+    }
+    case "anime": {
+      const tail = p.seasonCompleted ? " · сезон завершён" : "";
+      return `Сезон ${p.season || 1} · серия ${p.episode || 1}${tail}`;
+    }
+    case "manga": {
+      if (typeof p.chapter === "number" && typeof p.volume === "number")
+        return `Том ${p.volume} · глава ${p.chapter}`;
+      if (typeof p.chapter === "number") return `Глава ${p.chapter}`;
+      if (typeof p.volume === "number") return `Том ${p.volume}`;
+      return "Читается";
+    }
+    case "book": {
+      if (typeof p.page === "number")
+        return item.pages
+          ? `Страница ${p.page} из ${item.pages}`
+          : `Страница ${p.page}`;
+      if (typeof p.percent === "number") return `${p.percent}% прочитано`;
+      return "Читается";
+    }
+    case "game": {
+      const label =
+        {
+          playing: "Проходится",
+          on_hold: "Приостановлена",
+          completed: "Пройдена",
+          completed_100: "Пройдена на 100%",
+          abandoned: "Заброшена",
+          not_started: "Не начата",
+        }[p.playStatus || "playing"] || "Проходится";
+      return p.note ? `${label} · ${p.note}` : label;
+    }
+    case "video":
+      return p.watched ? "Просмотрено" : "Не просмотрено";
+    default:
+      return "В процессе";
+  }
+}
 function statsOf(items) {
   const total = items.length;
   const count = (status) => items.filter((x) => x.status === status).length;

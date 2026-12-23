@@ -118,6 +118,19 @@ pub struct ProgressChange {
     pub changed_at: String,
 }
 
+/// Запись раздела «Продолжить» (Этап B): произведение + честный процент,
+/// краткая сводка и дата последнего взаимодействия.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueEntry {
+    pub item: MediaItem,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_percent: Option<i64>,
+    pub progress_summary: String,
+    #[serde(default)]
+    pub last_interaction_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaItem {

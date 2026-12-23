@@ -57,6 +57,46 @@ fn all_tauri_command_bodies_run_against_core() {
     let snoozed = repo.snooze_item(&created.id, None).unwrap();
     assert_eq!(snoozed.status, "deferred");
 
+    // get_continue_items / get_progress_history (Этапы A и B).
+    let series = repo
+        .create_item(&ItemPayload {
+            title: Some("Сериал контракта".into()),
+            item_type: Some("series".into()),
+            status: Some("in_progress".into()),
+            priority: Some(2),
+            total_episodes: Some(Some(10)),
+            ..Default::default()
+        })
+        .unwrap();
+    repo.update_progress(
+        &series.id,
+        json!({"season": 1, "episode": 3, "episodesWatched": 3}),
+    )
+    .unwrap();
+    let continue_entries = repo.continue_items().unwrap();
+    assert_eq!(
+        continue_entries.len(),
+        1,
+        "незавершённый сериал в «Продолжить»"
+    );
+    let entry_value = serde_json::to_value(&continue_entries[0]).unwrap();
+    assert!(entry_value.get("item").is_some());
+    assert!(entry_value.get("progressSummary").is_some());
+    assert!(entry_value.get("lastInteractionAt").is_some());
+    assert_eq!(entry_value["progressPercent"], json!(30));
+    // Прогресс сериализуется в camelCase для UI (Этап A).
+    let progress_value = serde_json::to_value(&continue_entries[0].item.progress).unwrap();
+    assert!(
+        progress_value.get("episodesWatched").is_some(),
+        "camelCase полей прогресса"
+    );
+    let history = repo.progress_history(&series.id).unwrap();
+    assert!(!history.is_empty(), "история прогресса записывается");
+    assert!(serde_json::to_value(&history[0])
+        .unwrap()
+        .get("changedAt")
+        .is_some());
+
     // update_progress: у фильма нет прогресса — берём книгу (валидация типов).
     let book = repo
         .create_item(&ItemPayload {

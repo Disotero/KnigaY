@@ -1878,8 +1878,12 @@ body {
 .chip {
   font-size: 11px;
 }
-.mood-label { font-size: 12px; }
-.mood-chip { font-size: 9px; }
+.mood-label {
+  font-size: 12px;
+}
+.mood-chip {
+  font-size: 9px;
+}
 .select-filter {
   font-size: 10.5px;
 }
@@ -1961,4 +1965,52 @@ html.tauri .app-window {
   border: 0;
   outline: 0;
   box-shadow: none;
+}
+
+/* ---- Раздел «Продолжить» (Этап B) ---- */
+.continue-row {
+  align-items: flex-start;
+  gap: 10px;
+}
+.continue-row .progress-info {
+  flex: 1;
+  min-width: 0;
+}
+.continue-when {
+  display: block;
+  margin-top: 3px;
+  opacity: 0.55;
+  font-size: 11px;
+}
+.continue-progress-unknown {
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.16) 0 6px,
+    rgba(255, 255, 255, 0.08) 6px 12px
+  );
+}
+.continue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  width: 100%;
+}
+.continue-actions .btn {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+/* Чекбоксы и даты в карточке произведения (Этап A) */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text, #e8e8ea);
+}
+.check-row input[type="checkbox"] {
+  accent-color: var(--accent, #d9a441);
+  width: 16px;
+  height: 16px;
 }
