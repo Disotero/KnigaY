@@ -287,6 +287,24 @@ CREATE INDEX IF NOT EXISTS idx_catalog_query ON catalog_cache(query);
             ON franchise_items(item_id);
         "#,
         ),
+        (
+            8,
+            "smart collections",
+            r#"
+        -- Умные коллекции (Этап G): сохранённые фильтры, которые считаются
+        -- по правилам в момент запроса и автоматически обновляются вместе
+        -- с библиотекой. Ручные коллекции (миграция 4) продолжают работать.
+        CREATE TABLE IF NOT EXISTS smart_collections (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            description TEXT,
+            rules_json TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        "#,
+        ),
     ]
 }
 

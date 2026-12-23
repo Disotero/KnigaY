@@ -20,6 +20,7 @@ pub mod migrations;
 pub mod planner;
 pub mod recommendations;
 pub mod repository;
+pub mod smart_collections;
 pub mod statistics;
 pub mod tags;
 #[cfg(feature = "network")]

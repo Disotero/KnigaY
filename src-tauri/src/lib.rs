@@ -222,6 +222,42 @@ fn unhide_item(state: State<AppState>, id: String) -> Result<bool> {
     Ok(true)
 }
 
+// ---- Умные коллекции (Этап G) ----
+
+#[tauri::command]
+fn list_smart_collections(
+    state: State<AppState>,
+) -> Result<Vec<myshelf_core::dto::SmartCollection>> {
+    repo(&state)?.list_smart_collections()
+}
+
+#[tauri::command]
+fn get_smart_collection_items(state: State<AppState>, id: String) -> Result<Vec<MediaItem>> {
+    repo(&state)?.get_smart_collection_items(&id)
+}
+
+#[tauri::command]
+fn create_smart_collection(
+    state: State<AppState>,
+    payload: myshelf_core::dto::SmartCollectionInput,
+) -> Result<myshelf_core::dto::SmartCollection> {
+    repo(&state)?.create_smart_collection(&payload)
+}
+
+#[tauri::command]
+fn update_smart_collection(
+    state: State<AppState>,
+    id: String,
+    payload: myshelf_core::dto::SmartCollectionInput,
+) -> Result<()> {
+    repo(&state)?.update_smart_collection(&id, &payload)
+}
+
+#[tauri::command]
+fn delete_smart_collection(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.delete_smart_collection(&id)
+}
+
 // ---- Статистика (Этап F) ----
 
 #[tauri::command]
@@ -940,6 +976,11 @@ pub fn run() {
             set_item_feedback,
             get_hidden_items,
             unhide_item,
+            list_smart_collections,
+            get_smart_collection_items,
+            create_smart_collection,
+            update_smart_collection,
+            delete_smart_collection,
             get_stats_detailed,
             list_franchises,
             get_franchise,

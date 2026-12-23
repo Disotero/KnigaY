@@ -118,6 +118,56 @@ pub struct ProgressChange {
     pub changed_at: String,
 }
 
+/// Правила умной коллекции (Этап G). Пустые правила = подходит всё.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SmartCollectionRules {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub statuses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rating: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwatched: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_percent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_percent: Option<i64>,
+}
+
+/// Умная коллекция: сохранённый фильтр с автообновлением.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartCollection {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub rules: SmartCollectionRules,
+    pub position: i64,
+    pub item_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Создание/обновление умной коллекции из формы.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartCollectionInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub rules: SmartCollectionRules,
+}
+
 /// Жанровое распределение статистики (Этап F).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
