@@ -496,7 +496,7 @@ pub mod tests {
             "просмотр + 1 повтор"
         );
         assert!(
-            stats.time_by_type.get("book").is_none(),
+            !stats.time_by_type.contains_key("book"),
             "книгам время не выдумывается"
         );
         assert!(stats.manga_chapters >= 0);
