@@ -452,7 +452,7 @@ pub mod tests {
     /// не меняют статусы произведений.
     #[test]
     fn plans_crud_and_entry_marks_do_not_touch_items() {
-        let repo = repo_with(|repo| {
+        repo_with(|repo| {
             let movie = repo
                 .create_item(&payload("Фильм", "movie", Some(90)))
                 .unwrap();
