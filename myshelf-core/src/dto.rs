@@ -118,6 +118,91 @@ pub struct ProgressChange {
     pub changed_at: String,
 }
 
+/// Занятие в плане досуга (Этап D). Статус занятия (planned/done/skipped)
+/// независим от статуса произведения в библиотеке.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanEntry {
+    pub item_id: String,
+    /// planned | done | skipped
+    pub status: String,
+    pub position: i64,
+    /// Фактически потраченное время, если пользователь указал.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_minutes: Option<i64>,
+}
+
+/// Сохранённый план.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub id: String,
+    pub title: String,
+    /// Дата плана (YYYY-MM-DD).
+    pub plan_date: String,
+    pub time_minutes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mood: Option<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    pub entries: Vec<PlanEntry>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Параметры генерации плана.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanGenerateInput {
+    #[serde(default = "default_time_minutes")]
+    pub time_minutes: i64,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub mood: Option<String>,
+    /// Пусто = любые типы.
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default = "default_plan_count")]
+    pub count: i64,
+}
+
+fn default_plan_count() -> i64 {
+    3
+}
+
+impl Default for PlanGenerateInput {
+    fn default() -> Self {
+        PlanGenerateInput {
+            time_minutes: default_time_minutes(),
+            date: String::new(),
+            mood: None,
+            types: Vec::new(),
+            count: default_plan_count(),
+        }
+    }
+}
+
+/// Кандидат плана: произведение + длительность (или её отсутствие) и причина.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanSuggestion {
+    pub item: MediaItem,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_minutes: Option<i64>,
+    pub duration_known: bool,
+    pub reason: String,
+    pub score: f64,
+}
+
+/// Оценённый кандидат рекомендательного движка (для планировщика).
+#[derive(Debug, Clone)]
+pub struct ScoredCandidate {
+    pub item: MediaItem,
+    pub score: f64,
+    pub reason: Option<String>,
+}
+
 /// Запись раздела «Продолжить» (Этап B): произведение + честный процент,
 /// краткая сводка и дата последнего взаимодействия.
 #[derive(Debug, Clone, Serialize)]
@@ -189,6 +274,10 @@ pub struct MediaItem {
     /// Дата последнего взаимодействия (прогресс, статус, оценка); миграция 5.
     #[serde(default)]
     pub last_interaction_at: Option<String>,
+    /// Пользовательская оценка длительности в минутах (миграция 6): учитывается
+    /// планировщиком для книг/манги/игр без фактической длительности.
+    #[serde(default)]
+    pub estimated_minutes: Option<i64>,
     /// Только в ответах get_recommendations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommendation_score: Option<f64>,
@@ -401,6 +490,8 @@ pub struct ItemPayload {
     pub tags: Option<Vec<String>>,
     #[serde(default, with = "double_option")]
     pub snoozed_until: Option<Option<String>>,
+    #[serde(default, with = "double_option")]
+    pub estimated_minutes: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

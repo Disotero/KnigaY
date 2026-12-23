@@ -1986,6 +1986,7 @@ pub fn catalog_item_to_payload(found: &CatalogItem) -> crate::dto::ItemPayload {
         source_url: Some(found.source_url.clone()),
         tags: Some(Vec::new()),
         snoozed_until: None,
+        estimated_minutes: None,
     }
 }
 

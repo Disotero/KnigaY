@@ -32,7 +32,7 @@ pub const SELECT_ITEM_COLUMNS: &str =
     genres, status, priority, rating, rating_note, runtime, pages, total_chapters,
     total_episodes, seasons, progress, source, external_provider, external_id,
     source_url, tags, added_at, updated_at, completed_at, snoozed_until,
-    last_interaction_at";
+    last_interaction_at, estimated_minutes";
 
 fn row_to_collection(row: &rusqlite::Row) -> rusqlite::Result<Collection> {
     Ok(Collection {
@@ -85,6 +85,7 @@ pub fn row_to_item_pub(row: &Row) -> rusqlite::Result<MediaItem> {
         completed_at: row.get("completed_at")?,
         snoozed_until: row.get("snoozed_until")?,
         last_interaction_at: row.get("last_interaction_at")?,
+        estimated_minutes: row.get("estimated_minutes")?,
         recommendation_score: None,
         reason: None,
     })
@@ -180,6 +181,7 @@ impl Repository {
             completed_at: None,
             snoozed_until: flatten(&payload.snoozed_until),
             last_interaction_at: Some(added_at),
+            estimated_minutes: flatten(&payload.estimated_minutes),
             recommendation_score: None,
             reason: None,
         };
@@ -197,8 +199,8 @@ impl Repository {
              cover, genres, status, priority, rating, rating_note, runtime, pages,
              total_chapters, total_episodes, seasons, progress, source, external_provider,
              external_id, source_url, tags, added_at, updated_at, completed_at, snoozed_until,
-             last_interaction_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)",
+             last_interaction_at, estimated_minutes)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)",
             params![
                 item.id,
                 item.title,
@@ -229,6 +231,7 @@ impl Repository {
                 item.snoozed_until,
                 // Новая запись только создана: последнее взаимодействие = добавление.
                 item.last_interaction_at.clone().or(Some(added_at)),
+                item.estimated_minutes,
             ],
         )?;
         Ok(())
@@ -346,6 +349,18 @@ impl Repository {
         if payload.snoozed_until.is_some() {
             updated.snoozed_until = flatten(&payload.snoozed_until);
         }
+        if payload.estimated_minutes.is_some() {
+            if let Some(v) = flatten(&payload.estimated_minutes) {
+                if !(0..=100_000).contains(&v) {
+                    return Err(MyShelfError::Validation(
+                        "Оценка длительности — от 0 до 100 000 минут".into(),
+                    ));
+                }
+                updated.estimated_minutes = Some(v);
+            } else {
+                updated.estimated_minutes = None;
+            }
+        }
 
         updated.updated_at = Some(now());
         self.persist_item(&updated)?;
@@ -361,7 +376,8 @@ impl Repository {
              description=?6, cover=?7, genres=?8, status=?9, priority=?10, rating=?11,
              rating_note=?12, runtime=?13, pages=?14, total_chapters=?15, total_episodes=?16,
              seasons=?17, progress=?18, source=?19, external_provider=?20, external_id=?21,
-             source_url=?22, tags=?23, updated_at=?24, completed_at=?25, snoozed_until=?26
+             source_url=?22, tags=?23, updated_at=?24, completed_at=?25, snoozed_until=?26,
+             last_interaction_at=?27, estimated_minutes=?28
              WHERE id=?1",
             params![
                 item.id,
@@ -390,6 +406,8 @@ impl Repository {
                 item.updated_at,
                 item.completed_at,
                 item.snoozed_until,
+                item.last_interaction_at,
+                item.estimated_minutes,
             ],
         )?;
         Ok(())
@@ -853,7 +871,7 @@ impl Repository {
                     m.genres, m.status, m.priority, m.rating, m.rating_note, m.runtime, m.pages, m.total_chapters,
                     m.total_episodes, m.seasons, m.progress, m.source, m.external_provider, m.external_id,
                     m.source_url, m.tags, m.added_at, m.updated_at, m.completed_at, m.snoozed_until,
-                    m.last_interaction_at FROM media_items m
+                    m.last_interaction_at, m.estimated_minutes FROM media_items m
              JOIN collection_items ci ON ci.item_id = m.id
              WHERE ci.collection_id = ?1 AND m.deleted = 0
              ORDER BY ci.position, ci.added_at",
@@ -1054,7 +1072,7 @@ pub(crate) fn apply_payload_on(conn: &Connection, id: &str, payload: &ItemPayloa
          description=?6, cover=?7, genres=?8, priority=?9, runtime=?10, pages=?11,
          total_chapters=?12, total_episodes=?13, seasons=?14, progress=?15, source=?16,
          external_provider=?17, external_id=?18, source_url=?19, tags=?20,
-         snoozed_until=?21, updated_at=?22
+         snoozed_until=?21, updated_at=?22, estimated_minutes=?23
          WHERE id=?1",
         params![
             id,
@@ -1079,6 +1097,7 @@ pub(crate) fn apply_payload_on(conn: &Connection, id: &str, payload: &ItemPayloa
             tags,
             updated.snoozed_until,
             now(),
+            updated.estimated_minutes,
         ],
     )?;
     Ok(())
@@ -1201,6 +1220,18 @@ fn apply_fields(item: &mut MediaItem, payload: &ItemPayload) -> Result<()> {
     }
     if payload.snoozed_until.is_some() {
         item.snoozed_until = flatten(&payload.snoozed_until);
+    }
+    if payload.estimated_minutes.is_some() {
+        if let Some(v) = flatten(&payload.estimated_minutes) {
+            if !(0..=100_000).contains(&v) {
+                return Err(MyShelfError::Validation(
+                    "Оценка длительности — от 0 до 100 000 минут".into(),
+                ));
+            }
+            item.estimated_minutes = Some(v);
+        } else {
+            item.estimated_minutes = None;
+        }
     }
     if payload.source.is_some() {
         item.source = flatten(&payload.source);

@@ -228,6 +228,31 @@ CREATE INDEX IF NOT EXISTS idx_catalog_query ON catalog_cache(query);
          WHERE last_interaction_at IS NULL;
         "#,
         ),
+        (
+            6,
+            "leisure planner",
+            r#"
+        -- Планы досуга (Этап D). Записи плана хранятся в entries_json
+        -- (порядок, статусы занятий и фактическое время меняются атомарно);
+        -- контекст — параметры, по которым план был собран.
+        CREATE TABLE IF NOT EXISTS plans (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            plan_date TEXT NOT NULL,
+            context_json TEXT NOT NULL,
+            entries_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_plans_date ON plans(plan_date);
+
+        -- Пользовательская оценка длительности в минутах (Этап D): книги,
+        -- манга и игры не имеют фактической длительности — планировщик
+        -- учитывает её только если пользователь указал сам.
+        ALTER TABLE media_items ADD COLUMN estimated_minutes INTEGER;
+        "#,
+        ),
     ]
 }
 
@@ -542,6 +567,27 @@ pub mod tests {
             .query_row("SELECT COUNT(*) FROM media_items", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn migration6_creates_plans_and_estimated_minutes() {
+        let conn = memory_conn();
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='plans'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1, "нет таблицы plans");
+        let has_column: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('media_items') WHERE name='estimated_minutes'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_column, 1, "колонка estimated_minutes добавлена");
     }
 
     #[test]

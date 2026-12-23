@@ -222,6 +222,51 @@ fn unhide_item(state: State<AppState>, id: String) -> Result<bool> {
     Ok(true)
 }
 
+// ---- Планировщик досуга (Этап D) ----
+
+#[tauri::command]
+fn generate_plan(
+    state: State<AppState>,
+    input: myshelf_core::dto::PlanGenerateInput,
+) -> Result<Vec<myshelf_core::dto::PlanSuggestion>> {
+    repo(&state)?.generate_plan(&input)
+}
+
+#[tauri::command]
+fn save_plan(
+    state: State<AppState>,
+    title: String,
+    planDate: String,
+    input: myshelf_core::dto::PlanGenerateInput,
+    entries: Vec<myshelf_core::dto::PlanEntry>,
+) -> Result<myshelf_core::dto::Plan> {
+    repo(&state)?.save_plan(&title, &planDate, &input, &entries)
+}
+
+#[tauri::command]
+fn list_plans(state: State<AppState>) -> Result<Vec<myshelf_core::dto::Plan>> {
+    repo(&state)?.list_plans()
+}
+
+#[tauri::command]
+fn get_plan(state: State<AppState>, id: String) -> Result<myshelf_core::dto::Plan> {
+    repo(&state)?.get_plan(&id)
+}
+
+#[tauri::command]
+fn update_plan(
+    state: State<AppState>,
+    id: String,
+    entries: Vec<myshelf_core::dto::PlanEntry>,
+) -> Result<myshelf_core::dto::Plan> {
+    repo(&state)?.update_plan(&id, &entries)
+}
+
+#[tauri::command]
+fn delete_plan(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.delete_plan(&id)
+}
+
 /// Ручная запись действия остаётся для совместимости (показы, refresh);
 /// в новых операциях frontend вызывает атомарные команды выше.
 #[tauri::command]
@@ -812,6 +857,12 @@ pub fn run() {
             set_item_feedback,
             get_hidden_items,
             unhide_item,
+            generate_plan,
+            save_plan,
+            list_plans,
+            get_plan,
+            update_plan,
+            delete_plan,
             list_items,
             create_item,
             update_item,
