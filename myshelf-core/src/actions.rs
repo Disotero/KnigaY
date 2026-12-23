@@ -42,6 +42,16 @@ pub mod action_type {
     pub const RECOMMENDATIONS_REFRESHED: &str = "recommendations_refreshed";
     /// Произведение показано пользователю в подборке (value = {itemIds}).
     pub const RECOMMENDATION_SHOWN: &str = "recommendation_shown";
+    /// Явное «понравилось» (обратная связь рекомендациям, Этап C).
+    pub const LIKED: &str = "liked";
+    /// Явное «не понравилось».
+    pub const DISLIKED: &str = "disliked";
+    /// «Хочу посмотреть позже» — мягкая отсрочка без смены статуса.
+    pub const WANT_LATER: &str = "want_later";
+    /// «Не показывать это произведение повторно».
+    pub const HIDDEN: &str = "hidden";
+    /// «Не предлагать подобное» — жанры записи попадают в нежелательные.
+    pub const DISLIKE_SIMILAR: &str = "dislike_similar";
 
     /// Действия, разрешённые для ручного вызова record_action.
     pub const ALL: &[&str] = &[
@@ -54,6 +64,11 @@ pub mod action_type {
         PROGRESS_UPDATED,
         RECOMMENDATIONS_REFRESHED,
         RECOMMENDATION_SHOWN,
+        LIKED,
+        DISLIKED,
+        WANT_LATER,
+        HIDDEN,
+        DISLIKE_SIMILAR,
     ];
 }
 
@@ -426,6 +441,90 @@ impl Repository {
         insert_action_dedup(&tx, Some(id), action_type::SKIPPED, None, at)?;
         tx.commit()?;
         Ok(item)
+    }
+
+    /// Явная обратная связь по рекомендациям (Этап C): liked / disliked /
+    /// want_later / hidden / dislike_similar. Каждое значение — атомарная
+    /// транзакция с дедупликацией; жанровые последствия («не предлагать
+    /// подобное») применяются серверно, а не доверяются frontend.
+    pub fn set_item_feedback(&self, id: &str, feedback: &str) -> Result<MediaItem> {
+        let item = self.get_item(id)?;
+        let at = now();
+        let tx = self.conn().unchecked_transaction()?;
+        match feedback {
+            "liked" => {
+                insert_action_dedup(&tx, Some(id), action_type::LIKED, None, at)?;
+            }
+            "disliked" => {
+                insert_action_dedup(&tx, Some(id), action_type::DISLIKED, None, at)?;
+            }
+            "want_later" => {
+                insert_action_dedup(&tx, Some(id), action_type::WANT_LATER, None, at)?;
+            }
+            "hidden" => {
+                insert_action_dedup(&tx, Some(id), action_type::HIDDEN, None, at)?;
+            }
+            "dislike_similar" => {
+                // Жанры записи попадают в глобальные нежелательные (Этап C).
+                let mut prefs = self.get_preferences()?;
+                for genre in &item.genres {
+                    if !prefs
+                        .disliked_genres
+                        .iter()
+                        .any(|g| g.eq_ignore_ascii_case(genre))
+                    {
+                        prefs.disliked_genres.push(genre.clone());
+                    }
+                }
+                self.save_preferences_tx(&tx, &prefs)?;
+                insert_action_dedup(&tx, Some(id), action_type::DISLIKE_SIMILAR, None, at)?;
+            }
+            _ => {
+                return Err(MyShelfError::Validation(format!(
+                    "Неизвестная обратная связь: {feedback}"
+                )));
+            }
+        }
+        tx.commit()?;
+        self.get_item(id)
+    }
+
+    /// Список записей, скрытых из рекомендаций («не показывать повторно»).
+    /// Источник — события hidden: развернуть можно тем же действием.
+    pub fn hidden_item_ids(&self) -> Result<Vec<String>> {
+        let actions = self.list_actions(5000)?;
+        let mut hidden = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for action in actions {
+            if action.action_type == action_type::HIDDEN {
+                if let Some(id) = action.item_id {
+                    if seen.insert(id.clone()) {
+                        hidden.push(id);
+                    }
+                }
+            }
+        }
+        Ok(hidden)
+    }
+
+    /// Вернуть скрытую запись в рекомендации (снятие «не показывать»).
+    pub fn unhide_item(&self, id: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM user_actions WHERE item_id = ?1 AND action_type = ?2",
+            params![id, action_type::HIDDEN],
+        )?;
+        Ok(())
+    }
+
+    /// Сохранение настроек внутри внешней транзакции (для set_item_feedback).
+    fn save_preferences_tx(&self, tx: &Connection, prefs: &crate::dto::Preferences) -> Result<()> {
+        let payload = serde_json::to_string(prefs)?;
+        tx.execute(
+            "INSERT INTO preferences (id, payload) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
+            params![payload],
+        )?;
+        Ok(())
     }
 
     /// «Отложить»: статус deferred + snoozedUntil (default = срок из

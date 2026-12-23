@@ -202,6 +202,26 @@ fn update_progress(
     repo(&state)?.update_progress(&id, progress)
 }
 
+/// Обратная связь рекомендациям (Этап C): liked | disliked | want_later |
+/// hidden | dislike_similar.
+#[tauri::command]
+fn set_item_feedback(state: State<AppState>, id: String, feedback: String) -> Result<MediaItem> {
+    repo(&state)?.set_item_feedback(&id, &feedback)
+}
+
+/// Записи, скрытые из рекомендаций («не показывать повторно»).
+#[tauri::command]
+fn get_hidden_items(state: State<AppState>) -> Result<Vec<String>> {
+    repo(&state)?.hidden_item_ids()
+}
+
+/// Вернуть скрытую запись в рекомендации.
+#[tauri::command]
+fn unhide_item(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.unhide_item(&id)?;
+    Ok(true)
+}
+
 /// Ручная запись действия остаётся для совместимости (показы, refresh);
 /// в новых операциях frontend вызывает атомарные команды выше.
 #[tauri::command]
@@ -789,6 +809,9 @@ pub fn run() {
             get_bootstrap,
             get_continue_items,
             get_progress_history,
+            set_item_feedback,
+            get_hidden_items,
+            unhide_item,
             list_items,
             create_item,
             update_item,

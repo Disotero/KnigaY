@@ -621,6 +621,57 @@ impl Repository {
             }
             prefs.recommendation_history_days = days;
         }
+        // Этап C: глобальные нежелательные жанры.
+        if let Some(genres) = patch.get("dislikedGenres").and_then(|v| v.as_array()) {
+            prefs.disliked_genres = genres
+                .iter()
+                .filter_map(|g| g.as_str())
+                .map(|g| g.trim().to_string())
+                .filter(|g| !g.is_empty())
+                .collect();
+        }
+        // Этап C: предпочтения по типам медиа (liked/disliked перекрывают
+        // глобальные для своего типа). Типы проверяются по словарю.
+        if let Some(type_genres) = patch.get("typeGenres").and_then(|v| v.as_object()) {
+            let mut parsed = std::collections::BTreeMap::new();
+            for (media_type, value) in type_genres {
+                if !is_valid_item_type(media_type) {
+                    return Err(MyShelfError::Validation(format!(
+                        "Неизвестный тип произведения: {media_type}"
+                    )));
+                }
+                let prefs_value: crate::dto::TypeGenrePrefs = serde_json::from_value(value.clone())
+                    .map_err(|e| {
+                        MyShelfError::Validation(format!("Повреждены жанровые настройки: {e}"))
+                    })?;
+                parsed.insert(media_type.clone(), prefs_value);
+            }
+            prefs.type_genres = parsed;
+        }
+        // Этап C: множители веса факторов, clamp 0–2 (грубая настройка).
+        if let Some(weights) = patch.get("recommendationWeights") {
+            if weights.is_null() {
+                prefs.recommendation_weights = None;
+            } else {
+                let mut parsed: crate::dto::RecommendationWeights =
+                    serde_json::from_value(weights.clone()).map_err(|e| {
+                        MyShelfError::Validation(format!("Повреждены веса рекомендаций: {e}"))
+                    })?;
+                let clamp = |v: &mut f64| {
+                    if !v.is_finite() {
+                        *v = 1.0;
+                    }
+                    *v = v.clamp(0.0, 2.0);
+                };
+                clamp(&mut parsed.genre);
+                clamp(&mut parsed.history);
+                clamp(&mut parsed.time);
+                clamp(&mut parsed.favorite_type);
+                clamp(&mut parsed.priority);
+                clamp(&mut parsed.mood);
+                prefs.recommendation_weights = Some(parsed);
+            }
+        }
         self.save_preferences(&prefs)?;
         Ok(prefs)
     }

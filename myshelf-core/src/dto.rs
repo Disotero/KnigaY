@@ -196,6 +196,53 @@ pub struct MediaItem {
     pub reason: Option<String>,
 }
 
+/// Жанровые предпочтения одного типа медиа (Этап C). Вкусы по типам
+/// раздельны: серьёзные книги и лёгкие комедии в кино не мешают друг другу.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeGenrePrefs {
+    #[serde(default)]
+    pub liked: Vec<String>,
+    #[serde(default)]
+    pub disliked: Vec<String>,
+}
+
+/// Множители веса факторов рекомендаций (Этап C). 1.0 — база;
+/// пользователь настраивает грубо (0.5 «ниже», 1.5 «выше»), clamp 0–2.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendationWeights {
+    #[serde(default = "default_weight")]
+    pub genre: f64,
+    #[serde(default = "default_weight")]
+    pub history: f64,
+    #[serde(default = "default_weight")]
+    pub time: f64,
+    #[serde(default = "default_weight")]
+    pub favorite_type: f64,
+    #[serde(default = "default_weight")]
+    pub priority: f64,
+    #[serde(default = "default_weight")]
+    pub mood: f64,
+}
+
+fn default_weight() -> f64 {
+    1.0
+}
+
+impl Default for RecommendationWeights {
+    fn default() -> Self {
+        RecommendationWeights {
+            genre: 1.0,
+            history: 1.0,
+            time: 1.0,
+            favorite_type: 1.0,
+            priority: 1.0,
+            mood: 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
@@ -203,6 +250,15 @@ pub struct Preferences {
     pub favorite_genres: Vec<String>,
     #[serde(default)]
     pub favorite_types: Vec<String>,
+    /// Нежелательные жанры (глобально); совпадение даёт штраф.
+    #[serde(default)]
+    pub disliked_genres: Vec<String>,
+    /// Предпочтения по типам медиа; перекрывают глобальные для своего типа.
+    #[serde(default)]
+    pub type_genres: std::collections::BTreeMap<String, TypeGenrePrefs>,
+    /// Множители веса факторов; None = базовые веса.
+    #[serde(default)]
+    pub recommendation_weights: Option<RecommendationWeights>,
     #[serde(default = "default_recommendation_intensity")]
     pub recommendation_intensity: String,
     #[serde(default = "default_true")]
@@ -237,6 +293,9 @@ impl Default for Preferences {
         Preferences {
             favorite_genres: Vec::new(),
             favorite_types: Vec::new(),
+            disliked_genres: Vec::new(),
+            type_genres: std::collections::BTreeMap::new(),
+            recommendation_weights: None,
             recommendation_intensity: default_recommendation_intensity(),
             use_time_of_day: true,
             seasonal_calendar: true,
