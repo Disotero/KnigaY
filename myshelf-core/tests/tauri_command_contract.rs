@@ -201,7 +201,7 @@ fn all_tauri_command_bodies_run_against_core() {
         .unwrap();
     let card = repo.get_franchise(&franchise.id).unwrap();
     assert_eq!(card.items.len(), 1);
-    repo.reorder_franchise(&franchise.id, &[created.id.clone()])
+    repo.reorder_franchise(&franchise.id, std::slice::from_ref(&created.id))
         .unwrap();
     assert!(!repo.franchises_of_item(&created.id).unwrap().is_empty());
     repo.remove_item_from_franchise(&franchise.id, &created.id)
