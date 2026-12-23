@@ -253,6 +253,40 @@ CREATE INDEX IF NOT EXISTS idx_catalog_query ON catalog_cache(query);
         ALTER TABLE media_items ADD COLUMN estimated_minutes INTEGER;
         "#,
         ),
+        (
+            7,
+            "franchises and related works",
+            r#"
+        -- Франшизы и связанные произведения (Этап E). Связи создаются
+        -- пользователем вручную и исправляются им же: никакой автосклейки
+        -- по совпадению слов в названиях.
+        CREATE TABLE IF NOT EXISTS franchises (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT,
+            cover TEXT,
+            -- custom | official: какой порядок показывать по умолчанию.
+            order_mode TEXT NOT NULL DEFAULT 'custom',
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS franchise_items (
+            franchise_id TEXT NOT NULL REFERENCES franchises(id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+            -- Пользовательский порядок просмотра/чтения/прохождения.
+            position INTEGER NOT NULL DEFAULT 0,
+            -- Официальный порядок, если известен достоверно.
+            official_position INTEGER,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (franchise_id, item_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_franchise_items_item
+            ON franchise_items(item_id);
+        "#,
+        ),
     ]
 }
 

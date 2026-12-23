@@ -118,6 +118,45 @@ pub struct ProgressChange {
     pub changed_at: String,
 }
 
+/// Франшиза / серия / вселенная (Этап E). Связи ручные, исправляемые.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Franchise {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// custom | official — какой порядок показывать по умолчанию.
+    pub order_mode: String,
+    pub position: i64,
+    pub part_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Создание/обновление франшизы из формы.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FranchiseInput {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub order_mode: Option<String>,
+}
+
+/// Карточка франшизы с частями в выбранном порядке.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FranchiseWithItems {
+    pub franchise: Franchise,
+    pub items: Vec<MediaItem>,
+}
+
 /// Занятие в плане досуга (Этап D). Статус занятия (planned/done/skipped)
 /// независим от статуса произведения в библиотеке.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

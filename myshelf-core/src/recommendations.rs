@@ -153,7 +153,9 @@ impl Repository {
             .filter(|t| crate::dto::is_valid_time_of_day(t))
             .filter(|_| prefs.use_time_of_day);
 
-        let scored = score_items(
+        // Франшизные сигналы (Этап E): части начатых/понравившихся франшиз.
+        let franchise_signals = self.franchise_signals().unwrap_or_default();
+        let scored = score_items_with_franchises(
             &items,
             &actions,
             &prefs,
@@ -161,6 +163,8 @@ impl Repository {
             context.mood.as_deref(),
             time_of_day,
             clock.now_utc(),
+            &franchise_signals,
+            false,
         );
 
         let mut sorted: Vec<ScoredItem> = scored.into_iter().filter(|s| s.score >= 0.0).collect();
@@ -178,7 +182,7 @@ impl Repository {
         // допустим: пустая выдача при наличии кандидатов запрещена.
         let target = limit.clamp(1, 8);
         if sorted.len() < target {
-            let hidden_candidates = score_items_relaxed(
+            let hidden_candidates = score_items_with_franchises(
                 &items,
                 &actions,
                 &prefs,
@@ -186,6 +190,8 @@ impl Repository {
                 context.mood.as_deref(),
                 time_of_day,
                 clock.now_utc(),
+                &franchise_signals,
+                true,
             );
             let mut fallback: Vec<ScoredItem> = hidden_candidates;
             fallback.sort_by(|a, b| {
@@ -213,7 +219,7 @@ impl Repository {
         };
         let current_ids: Vec<String> = sorted.iter().map(|s| s.item.id.clone()).collect();
         if refreshed_after_shown && !last_shown.is_empty() && current_ids == last_shown {
-            if let Some(replacement) = score_items_relaxed(
+            if let Some(replacement) = score_items_with_franchises(
                 &items,
                 &actions,
                 &prefs,
@@ -221,6 +227,8 @@ impl Repository {
                 context.mood.as_deref(),
                 time_of_day,
                 clock.now_utc(),
+                &franchise_signals,
+                true,
             )
             .into_iter()
             .filter(|candidate| !current_ids.contains(&candidate.item.id))
@@ -320,6 +328,7 @@ impl Repository {
 /// у которых `snoozedUntil` истёк или отсутствует. Начатые, завершённые,
 /// брошенные и удалённые записи новыми рекомендациями не становятся.
 /// Полные очки — со штрафами разнообразия.
+#[allow(clippy::too_many_arguments)]
 pub fn score_items(
     items: &[MediaItem],
     actions: &[UserAction],
@@ -329,6 +338,33 @@ pub fn score_items(
     time_of_day: Option<&str>,
     now: DateTime<Utc>,
 ) -> Vec<ScoredItem> {
+    score_items_with_franchises(
+        items,
+        actions,
+        prefs,
+        time_minutes,
+        mood,
+        time_of_day,
+        now,
+        &HashMap::new(),
+        false,
+    )
+}
+
+/// Вариация с франшизными сигналами (Этап E): бонусы частям франшиз,
+/// которые пользователь начал или высоко оценил.
+#[allow(clippy::too_many_arguments)]
+pub fn score_items_with_franchises(
+    items: &[MediaItem],
+    actions: &[UserAction],
+    prefs: &Preferences,
+    time_minutes: i64,
+    mood: Option<&str>,
+    time_of_day: Option<&str>,
+    now: DateTime<Utc>,
+    franchise_signals: &HashMap<String, (f64, String)>,
+    relaxed: bool,
+) -> Vec<ScoredItem> {
     score_with_relaxed(
         items,
         actions,
@@ -337,7 +373,8 @@ pub fn score_items(
         mood,
         time_of_day,
         now,
-        false,
+        franchise_signals,
+        relaxed,
     )
 }
 
@@ -360,6 +397,7 @@ pub fn score_items_relaxed(
         mood,
         time_of_day,
         now,
+        &HashMap::new(),
         true,
     )
 }
@@ -376,6 +414,7 @@ fn score_with_relaxed(
     mood: Option<&str>,
     time_of_day: Option<&str>,
     now: DateTime<Utc>,
+    franchise_signals: &HashMap<String, (f64, String)>,
     relaxed: bool,
 ) -> Vec<ScoredItem> {
     let catalog: HashMap<String, &MediaItem> = items.iter().map(|i| (i.id.clone(), i)).collect();
@@ -402,6 +441,7 @@ fn score_with_relaxed(
                 time_of_day,
                 actions,
                 now,
+                franchise_signals,
                 relaxed,
             );
             let score: f64 = breakdown.iter().map(|(_, v)| *v).sum();
@@ -454,6 +494,7 @@ fn score_one(
     time_of_day: Option<&str>,
     actions: &[UserAction],
     now: DateTime<Utc>,
+    franchise_signals: &HashMap<String, (f64, String)>,
     relaxed: bool,
 ) -> Vec<(String, f64)> {
     let mut parts: Vec<(String, f64)> = Vec::new();
@@ -543,6 +584,12 @@ fn score_one(
         }
     }
     parts.push(("mood".into(), mood_score));
+
+    // 7b. Франшизный сигнал (Этап E): часть франшизы, которую пользователь
+    // начал или высоко оценил, получает подтверждённый расчётом бонус.
+    if let Some((boost, _reason)) = franchise_signals.get(&item.id) {
+        parts.push(("franchise".into(), *boost));
+    }
 
     // Штрафы разнообразия (могут опустить score ниже нуля → запись не показывается).
     if let Some(penalty) = recency_penalty(item, actions, now, relaxed) {
@@ -832,11 +879,25 @@ fn reason_from(
         .map(|(_, v)| *v)
         .unwrap_or(0.0);
 
+    // Франшизный сигнал — подтверждённая расчётом причина (Этап E).
+    let franchise_part = breakdown
+        .iter()
+        .find(|(k, _)| k == "franchise")
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0);
+
     let history_part = breakdown
         .iter()
         .find(|(k, _)| k == "history")
         .map(|(_, v)| *v)
         .unwrap_or(0.0);
+
+    if franchise_part >= 12.0 {
+        return "Продолжает начатую франшизу".into();
+    }
+    if franchise_part >= 8.0 {
+        return "Часть франшизы, которая тебе понравилась".into();
+    }
 
     // Настроение заявлено и совпало — это первая причина в объяснении:
     // пользователь должен видеть, что выбор настроения влияет на подборку.

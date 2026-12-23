@@ -16,7 +16,7 @@ use crate::dto::{
     ItemFilters, MediaItem, Plan, PlanEntry, PlanGenerateInput, PlanSuggestion, ScoredCandidate,
 };
 use crate::error::{MyShelfError, Result};
-use crate::recommendations::score_items;
+use crate::recommendations::score_items_with_franchises;
 use crate::repository::Repository;
 use chrono::{Datelike, Utc};
 use rusqlite::params;
@@ -57,9 +57,10 @@ impl Repository {
         let context_mood = input.mood.as_deref();
         let now = clock.now_utc();
 
-        // 1. Оцениваем все записи рекомендательным движком (транзитивно
-        // использует его веса, настроение и штрафы разнообразия).
-        let scored = score_items(
+        // 1. Оцениваем все записи рекомендательным движком (веса, настроение,
+        // штрафы разнообразия и франшизные сигналы).
+        let franchise_signals = self.franchise_signals().unwrap_or_default();
+        let scored = score_items_with_franchises(
             &items,
             &actions,
             &prefs,
@@ -67,6 +68,8 @@ impl Repository {
             context_mood,
             None,
             now,
+            &franchise_signals,
+            false,
         );
         let mut candidates: Vec<ScoredCandidate> = scored
             .into_iter()

@@ -222,6 +222,79 @@ fn unhide_item(state: State<AppState>, id: String) -> Result<bool> {
     Ok(true)
 }
 
+// ---- Франшизы (Этап E) ----
+
+#[tauri::command]
+fn list_franchises(state: State<AppState>) -> Result<Vec<myshelf_core::dto::Franchise>> {
+    repo(&state)?.list_franchises()
+}
+
+#[tauri::command]
+fn get_franchise(
+    state: State<AppState>,
+    id: String,
+) -> Result<myshelf_core::dto::FranchiseWithItems> {
+    repo(&state)?.get_franchise(&id)
+}
+
+#[tauri::command]
+fn create_franchise(
+    state: State<AppState>,
+    payload: myshelf_core::dto::FranchiseInput,
+) -> Result<myshelf_core::dto::Franchise> {
+    repo(&state)?.create_franchise(&payload)
+}
+
+#[tauri::command]
+fn update_franchise(
+    state: State<AppState>,
+    id: String,
+    payload: myshelf_core::dto::FranchiseInput,
+) -> Result<()> {
+    repo(&state)?.update_franchise(&id, &payload)
+}
+
+#[tauri::command]
+fn delete_franchise(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.delete_franchise(&id)
+}
+
+#[tauri::command]
+fn add_item_to_franchise(
+    state: State<AppState>,
+    franchiseId: String,
+    itemId: String,
+    officialPosition: Option<i64>,
+) -> Result<()> {
+    repo(&state)?.add_item_to_franchise(&franchiseId, &itemId, officialPosition)
+}
+
+#[tauri::command]
+fn remove_item_from_franchise(
+    state: State<AppState>,
+    franchiseId: String,
+    itemId: String,
+) -> Result<()> {
+    repo(&state)?.remove_item_from_franchise(&franchiseId, &itemId)
+}
+
+#[tauri::command]
+fn reorder_franchise(
+    state: State<AppState>,
+    franchiseId: String,
+    itemIds: Vec<String>,
+) -> Result<()> {
+    repo(&state)?.reorder_franchise(&franchiseId, &itemIds)
+}
+
+#[tauri::command]
+fn franchises_of_item(
+    state: State<AppState>,
+    id: String,
+) -> Result<Vec<myshelf_core::dto::Franchise>> {
+    repo(&state)?.franchises_of_item(&id)
+}
+
 // ---- Планировщик досуга (Этап D) ----
 
 #[tauri::command]
@@ -857,6 +930,15 @@ pub fn run() {
             set_item_feedback,
             get_hidden_items,
             unhide_item,
+            list_franchises,
+            get_franchise,
+            create_franchise,
+            update_franchise,
+            delete_franchise,
+            add_item_to_franchise,
+            remove_item_from_franchise,
+            reorder_franchise,
+            franchises_of_item,
             generate_plan,
             save_plan,
             list_plans,

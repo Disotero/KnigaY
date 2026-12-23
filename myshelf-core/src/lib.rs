@@ -14,6 +14,7 @@ pub mod continue_list;
 pub mod dto;
 pub mod error;
 pub mod events;
+pub mod franchises;
 pub mod history;
 pub mod migrations;
 pub mod planner;

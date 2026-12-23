@@ -311,3 +311,69 @@ fn history_reason_only_from_real_breakdown() {
         "причина подтверждена расчётом"
     );
 }
+
+/// Франшизный сигнал (Этап E): часть франшизы с начатой частью поднимается
+/// с честной причиной «Продолжает начатую франшизу».
+#[test]
+fn franchise_continue_signal() {
+    let r = repo();
+    let part1 = r
+        .create_item(&item("Цикл, часть 1", "movie", &["Фантастика"]))
+        .unwrap();
+    let part2 = r
+        .create_item(&item("Цикл, часть 2", "movie", &["Фантастика"]))
+        .unwrap();
+    let franchise = r
+        .create_franchise(&myshelf_core::dto::FranchiseInput {
+            title: "Цикл".into(),
+            description: None,
+            cover: None,
+            order_mode: None,
+        })
+        .unwrap();
+    r.add_item_to_franchise(&franchise.id, &part1.id, None)
+        .unwrap();
+    r.add_item_to_franchise(&franchise.id, &part2.id, None)
+        .unwrap();
+    // Пользователь начал первую часть.
+    r.start_item(&part1.id, None).unwrap();
+
+    let recs = r
+        .recommendations(&RecommendationContext::default(), 8)
+        .unwrap();
+    let rec = recs.iter().find(|x| x.id == part2.id).unwrap();
+    assert_eq!(
+        rec.reason.as_deref(),
+        Some("Продолжает начатую франшизу"),
+        "причина из реального франшизного сигнала"
+    );
+
+    // Без начатых частей, но с высоко оценённой — другая причина.
+    let r2 = repo();
+    let a = r2
+        .create_item(&item("Часть А", "movie", &["Драма"]))
+        .unwrap();
+    let b = r2
+        .create_item(&item("Часть Б", "movie", &["Драма"]))
+        .unwrap();
+    let fr2 = r2
+        .create_franchise(&myshelf_core::dto::FranchiseInput {
+            title: "Дилогия".into(),
+            description: None,
+            cover: None,
+            order_mode: None,
+        })
+        .unwrap();
+    r2.add_item_to_franchise(&fr2.id, &a.id, None).unwrap();
+    r2.add_item_to_franchise(&fr2.id, &b.id, None).unwrap();
+    r2.complete_item(&a.id).unwrap();
+    r2.rate_item(&a.id, 9, None).unwrap();
+    let recs2 = r2
+        .recommendations(&RecommendationContext::default(), 8)
+        .unwrap();
+    let rec2 = recs2.iter().find(|x| x.id == b.id).unwrap();
+    assert_eq!(
+        rec2.reason.as_deref(),
+        Some("Часть франшизы, которая тебе понравилась")
+    );
+}
