@@ -323,10 +323,10 @@ fn matches_rules(rules: &SmartCollectionRules, item: &MediaItem) -> bool {
     {
         return false;
     }
-    if !rules.types.is_empty() && !rules.types.iter().any(|t| *t == item.item_type) {
+    if !rules.types.is_empty() && !rules.types.contains(&item.item_type) {
         return false;
     }
-    if !rules.statuses.is_empty() && !rules.statuses.iter().any(|s| *s == item.status) {
+    if !rules.statuses.is_empty() && !rules.statuses.contains(&item.status) {
         return false;
     }
     if let Some(min_rating) = rules.min_rating {
@@ -389,7 +389,7 @@ pub mod tests {
     /// при изменении библиотеки; ручные коллекции не затронуты.
     #[test]
     fn smart_collection_rules_and_auto_update() {
-        let repo = repo_with(|repo| {
+        let _repo = repo_with(|repo| {
             let a = repo
                 .create_item(&item("Зимний фильм", "movie", &["Комедия"], &["winter"]))
                 .unwrap();
