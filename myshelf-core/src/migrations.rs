@@ -202,6 +202,32 @@ CREATE INDEX IF NOT EXISTS idx_catalog_query ON catalog_cache(query);
         UPDATE media_items SET deleted_at = updated_at WHERE deleted = 1;
         "#,
         ),
+        (
+            5,
+            "progress system: history and last interaction",
+            r#"
+        -- История значимых изменений прогресса (Этап A). Записывается только
+        -- фактическая разница значений; повторные нажатия с тем же значением
+        -- не создают записей (дедуп на уровне update_progress).
+        CREATE TABLE IF NOT EXISTS progress_history (
+            id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+            from_json TEXT,
+            to_json TEXT NOT NULL,
+            changed_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_progress_history_item
+            ON progress_history(item_id, changed_at);
+
+        -- Дата последнего взаимодействия с произведением (прогресс, статус,
+        -- оценка): используется разделом «Продолжить» и статистикой.
+        ALTER TABLE media_items ADD COLUMN last_interaction_at TEXT;
+        UPDATE media_items
+           SET last_interaction_at = COALESCE(updated_at, added_at)
+         WHERE last_interaction_at IS NULL;
+        "#,
+        ),
     ]
 }
 
@@ -403,6 +429,119 @@ pub mod tests {
             .query_row("SELECT COUNT(*) FROM advent_entries", [], |r| r.get(0))
             .unwrap();
         assert_eq!(legacy, 2, "история старого адвента сохранена");
+    }
+
+    #[test]
+    fn migration5_creates_progress_history_and_last_interaction() {
+        let conn = memory_conn();
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='progress_history'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(exists, 1, "нет таблицы progress_history");
+        let has_column: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('media_items') WHERE name='last_interaction_at'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_column, 1, "колонка last_interaction_at добавлена");
+    }
+
+    /// Настоящая старая база (схема миграций 1–4, без колонки
+    /// last_interaction_at) с данными: открывается новой версией, колонка
+    /// заполняется из updated_at/added_at, прогресс не теряется.
+    #[test]
+    fn migration5_upgrades_legacy_db_without_data_loss() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").ok();
+        // Схема до миграции 5 (как у пользователей версии 1.3.0).
+        conn.execute_batch(
+            r#"
+            CREATE TABLE media_items (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                original_title TEXT,
+                item_type TEXT NOT NULL,
+                year INTEGER,
+                description TEXT,
+                cover TEXT,
+                genres TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 2,
+                rating INTEGER,
+                rating_note TEXT,
+                runtime INTEGER,
+                pages INTEGER,
+                total_chapters INTEGER,
+                total_episodes INTEGER,
+                seasons INTEGER,
+                progress TEXT,
+                source TEXT,
+                external_provider TEXT,
+                external_id TEXT,
+                source_url TEXT,
+                tags TEXT NOT NULL DEFAULT '[]',
+                added_at TEXT NOT NULL,
+                updated_at TEXT,
+                completed_at TEXT,
+                snoozed_until TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT
+            );
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );
+            INSERT INTO schema_migrations (version, name, applied_at) VALUES
+                (1,'initial schema','2026-01-01T00:00:00Z'),
+                (2,'seed default preferences','2026-01-01T00:00:00Z'),
+                (3,'universal event calendars','2026-01-01T00:00:00Z'),
+                (4,'collections and item restore','2026-01-01T00:00:00Z');
+            INSERT INTO media_items (id, title, item_type, status, priority, genres, tags,
+                added_at, updated_at, progress)
+             VALUES ('old1', 'Старый сериал', 'series', 'in_progress', 2, '[]', '[]',
+                     '2026-01-01T10:00:00Z', '2026-02-01T12:00:00Z', '{"season":2,"episode":5}');
+            "#,
+        )
+        .unwrap();
+        run(&conn).unwrap();
+
+        let last: Option<String> = conn
+            .query_row(
+                "SELECT last_interaction_at FROM media_items WHERE id='old1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            last.as_deref(),
+            Some("2026-02-01T12:00:00Z"),
+            "last_interaction_at заполнен из updated_at"
+        );
+        let progress: String = conn
+            .query_row(
+                "SELECT progress FROM media_items WHERE id='old1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            progress, "{\"season\":2,\"episode\":5}",
+            "прогресс не тронут"
+        );
+
+        // Повторный запуск безопасен: миграция уже записана, данные на месте.
+        run(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

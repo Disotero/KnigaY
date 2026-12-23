@@ -31,7 +31,8 @@ pub const SELECT_ITEM_COLUMNS: &str =
     "id, title, original_title, item_type, year, description, cover,
     genres, status, priority, rating, rating_note, runtime, pages, total_chapters,
     total_episodes, seasons, progress, source, external_provider, external_id,
-    source_url, tags, added_at, updated_at, completed_at, snoozed_until";
+    source_url, tags, added_at, updated_at, completed_at, snoozed_until,
+    last_interaction_at";
 
 fn row_to_collection(row: &rusqlite::Row) -> rusqlite::Result<Collection> {
     Ok(Collection {
@@ -83,6 +84,7 @@ pub fn row_to_item_pub(row: &Row) -> rusqlite::Result<MediaItem> {
         updated_at: row.get("updated_at")?,
         completed_at: row.get("completed_at")?,
         snoozed_until: row.get("snoozed_until")?,
+        last_interaction_at: row.get("last_interaction_at")?,
         recommendation_score: None,
         reason: None,
     })
@@ -143,6 +145,7 @@ impl Repository {
             validate_progress(item_type, progress)?;
         }
         let tags = crate::tags::normalize_tags(payload.tags.as_deref().unwrap_or_default())?;
+        let added_at = now();
 
         let item = MediaItem {
             id: new_id("item"),
@@ -172,10 +175,11 @@ impl Repository {
             external_id: flatten(&payload.external_id),
             source_url: flatten(&payload.source_url),
             tags,
-            added_at: now(),
+            added_at: added_at.clone(),
             updated_at: None,
             completed_at: None,
             snoozed_until: flatten(&payload.snoozed_until),
+            last_interaction_at: Some(added_at),
             recommendation_score: None,
             reason: None,
         };
@@ -187,12 +191,14 @@ impl Repository {
         let genres = serde_json::to_string(&item.genres)?;
         let tags = serde_json::to_string(&item.tags)?;
         let progress = serialize_progress(&item.progress)?;
+        let added_at = item.added_at.clone();
         self.conn.execute(
             "INSERT INTO media_items (id, title, original_title, item_type, year, description,
              cover, genres, status, priority, rating, rating_note, runtime, pages,
              total_chapters, total_episodes, seasons, progress, source, external_provider,
-             external_id, source_url, tags, added_at, updated_at, completed_at, snoozed_until)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
+             external_id, source_url, tags, added_at, updated_at, completed_at, snoozed_until,
+             last_interaction_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)",
             params![
                 item.id,
                 item.title,
@@ -221,6 +227,8 @@ impl Repository {
                 item.updated_at,
                 item.completed_at,
                 item.snoozed_until,
+                // Новая запись только создана: последнее взаимодействие = добавление.
+                item.last_interaction_at.clone().or(Some(added_at)),
             ],
         )?;
         Ok(())
@@ -263,9 +271,34 @@ impl Repository {
         if let Some(tags) = &payload.tags {
             updated.tags = crate::tags::normalize_tags(tags)?;
         }
+        let type_changed = payload
+            .item_type
+            .as_deref()
+            .map(|kind| kind != item.item_type)
+            .unwrap_or(false);
         if let Some(progress) = &payload.progress {
-            validate_progress(&updated.item_type, progress)?;
-            updated.progress = Some(progress.clone());
+            // Смена типа или частичная форма: чужие типу поля отбрасываются,
+            // совместимые сохраняются — редактирование не теряет прогресс.
+            // Полностью чужой типу прогресс — ошибка: данные не теряем молча.
+            let filtered = filter_progress_for_type(updated.item_type.as_str(), progress);
+            let filtered_empty = filtered.as_object().map(|o| o.is_empty()).unwrap_or(true);
+            let raw_empty = progress.as_object().map(|o| o.is_empty()).unwrap_or(true);
+            if !raw_empty && filtered_empty {
+                return Err(MyShelfError::Validation(
+                    "Прогресс не содержит полей, относящихся к этому типу произведения".into(),
+                ));
+            }
+            validate_progress(&updated.item_type, &filtered)?;
+            updated.progress = if filtered_empty { None } else { Some(filtered) };
+        } else if type_changed {
+            if let Some(existing) = &updated.progress {
+                let filtered = filter_progress_for_type(updated.item_type.as_str(), existing);
+                updated.progress = if filtered.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+                    None
+                } else {
+                    Some(filtered)
+                };
+            }
         }
         if payload.original_title.is_some() {
             updated.original_title = flatten(&payload.original_title);
@@ -478,7 +511,7 @@ impl Repository {
             "UPDATE media_items SET status = ?2,
                 completed_at = CASE WHEN ?2 = 'completed' THEN COALESCE(?3, completed_at) ELSE NULL END,
                 snoozed_until = CASE WHEN ?2 = 'deferred' THEN snoozed_until ELSE NULL END,
-                updated_at = ?4
+                updated_at = ?4, last_interaction_at = ?4
              WHERE id = ?1 AND deleted = 0",
             params![id, status, completed_at, now()],
         )?;
@@ -768,7 +801,8 @@ impl Repository {
             "SELECT m.id, m.title, m.original_title, m.item_type, m.year, m.description, m.cover,
                     m.genres, m.status, m.priority, m.rating, m.rating_note, m.runtime, m.pages, m.total_chapters,
                     m.total_episodes, m.seasons, m.progress, m.source, m.external_provider, m.external_id,
-                    m.source_url, m.tags, m.added_at, m.updated_at, m.completed_at, m.snoozed_until FROM media_items m
+                    m.source_url, m.tags, m.added_at, m.updated_at, m.completed_at, m.snoozed_until,
+                    m.last_interaction_at FROM media_items m
              JOIN collection_items ci ON ci.item_id = m.id
              WHERE ci.collection_id = ?1 AND m.deleted = 0
              ORDER BY ci.position, ci.added_at",
@@ -1051,9 +1085,37 @@ fn apply_fields(item: &mut MediaItem, payload: &ItemPayload) -> Result<()> {
     if let Some(tags) = &payload.tags {
         item.tags = crate::tags::normalize_tags(tags)?;
     }
+    let type_changed = payload
+        .item_type
+        .as_deref()
+        .map(|kind| kind != item.item_type)
+        .unwrap_or(false);
     if let Some(progress) = &payload.progress {
-        validate_progress(&item.item_type, progress)?;
-        item.progress = Some(progress.clone());
+        // Форма редактирования может прислать прогресс, собранный до смены
+        // типа: чужие новому типу поля отбрасываются, совместимые сохраняются
+        // — редактирование карточки не теряет прогресс (Этап A).
+        // Полностью чужой типу прогресс — ошибка (atomicity: extra либо
+        // применяется целиком, либо отклоняется).
+        let filtered = filter_progress_for_type(item.item_type.as_str(), progress);
+        let filtered_empty = filtered.as_object().map(|o| o.is_empty()).unwrap_or(true);
+        let raw_empty = progress.as_object().map(|o| o.is_empty()).unwrap_or(true);
+        if !raw_empty && filtered_empty {
+            return Err(MyShelfError::Validation(
+                "Прогресс не содержит полей, относящихся к этому типу произведения".into(),
+            ));
+        }
+        validate_progress(&item.item_type, &filtered)?;
+        item.progress = if filtered_empty { None } else { Some(filtered) };
+    } else if type_changed {
+        // Тип сменили без явного прогресса: оставляем только совместимую часть.
+        if let Some(existing) = &item.progress {
+            let filtered = filter_progress_for_type(item.item_type.as_str(), existing);
+            item.progress = if filtered.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+                None
+            } else {
+                Some(filtered)
+            };
+        }
     }
     if payload.original_title.is_some() {
         item.original_title = flatten(&payload.original_title);
@@ -1183,9 +1245,8 @@ pub(crate) fn validate_rating(rating: i64) -> Result<()> {
     Ok(())
 }
 
-/// Прогресс проверяется по типу: сериал/аниме — сезон+эпизод, манга — глава,
-/// книга — страница/процент. Фильм и видео не имеют прогресса: непустой
-/// объект с сезонами/главами для них — ошибка валидации.
+/// Прогресс проверяется по типу (Этап A): у каждого типа своё подмножество
+/// полей и диапазонов; ключи чужого типа — ошибка валидации.
 pub(crate) fn validate_progress(item_type: &str, progress: &serde_json::Value) -> Result<()> {
     let parsed: Progress = serde_json::from_value(progress.clone())
         .map_err(|e| MyShelfError::Validation(format!("Прогресс повреждён: {e}")))?;
@@ -1194,13 +1255,75 @@ pub(crate) fn validate_progress(item_type: &str, progress: &serde_json::Value) -
             "Некорректное значение прогресса: {field}"
         )))
     };
+    let bad_date = |field: &str| {
+        Err(MyShelfError::Validation(format!(
+            "Некорректная дата в прогрессе: {field}"
+        )))
+    };
+
+    // 1. Только ключи, разрешённые для этого типа медиа (Этап A).
+    let allowed = crate::dto::allowed_progress_keys(item_type).ok_or_else(|| {
+        MyShelfError::Validation(format!("Неизвестный тип произведения: {item_type}"))
+    })?;
+    if let Some(obj) = progress.as_object() {
+        for key in obj.keys() {
+            // serde-поле `watchedAt` в JSON называется watchedAt и т.д.
+            if !allowed.contains(&key.as_str()) {
+                return Err(MyShelfError::Validation(format!(
+                    "Поле прогресса «{key}» не относится к типу «{item_type}»"
+                )));
+            }
+            if obj
+                .get(key)
+                .map(serde_json::Value::is_null)
+                .unwrap_or(false)
+            {
+                // null = очистить поле: допустимо, значение проигнорируется.
+            }
+        }
+    }
+
     let has_any = parsed.season.is_some()
         || parsed.episode.is_some()
         || parsed.chapter.is_some()
+        || parsed.volume.is_some()
         || parsed.page.is_some()
-        || parsed.percent.is_some();
+        || parsed.percent.is_some()
+        || parsed.watched.is_some()
+        || parsed.watched_at.is_some()
+        || parsed.replays.is_some()
+        || parsed.episodes_watched.is_some()
+        || parsed.season_completed.is_some()
+        || parsed.play_status.is_some()
+        || parsed.started_at.is_some()
+        || parsed.game_completed_at.is_some()
+        || parsed.hours_played.is_some()
+        || parsed.note.is_some();
+    let _ = has_any;
+
+    // 2. Даты: только валидный RFC 3339.
+    for (label, value) in [
+        ("watchedAt", &parsed.watched_at),
+        ("startedAt", &parsed.started_at),
+        ("completedAt", &parsed.game_completed_at),
+    ] {
+        if let Some(ts) = value {
+            if crate::recommendations::parse_ts(ts).is_none() {
+                return bad_date(label);
+            }
+        }
+    }
+
     match item_type {
-        "series" | "anime" => {
+        "series" => {
+            if parsed.season.unwrap_or(1) < 1 || parsed.episode.unwrap_or(1) < 1 {
+                return bad("сезон и серия должны быть не меньше 1");
+            }
+            if parsed.episodes_watched.unwrap_or(0) < 0 {
+                return bad("число просмотренных серий не может быть отрицательным");
+            }
+        }
+        "anime" => {
             if parsed.season.unwrap_or(1) < 1 || parsed.episode.unwrap_or(1) < 1 {
                 return bad("сезон и серия должны быть не меньше 1");
             }
@@ -1208,6 +1331,9 @@ pub(crate) fn validate_progress(item_type: &str, progress: &serde_json::Value) -
         "manga" => {
             if parsed.chapter.unwrap_or(0) < 0 {
                 return bad("глава не может быть отрицательной");
+            }
+            if parsed.volume.unwrap_or(0) < 0 {
+                return bad("том не может быть отрицательным");
             }
         }
         "book" => {
@@ -1220,12 +1346,58 @@ pub(crate) fn validate_progress(item_type: &str, progress: &serde_json::Value) -
                 }
             }
         }
-        "movie" | "video" | "game" if has_any => {
-            return bad("у фильма, видео и игры нет прогресса — достаточно статуса");
+        "movie" => {
+            if parsed.replays.unwrap_or(0) < 0 {
+                return bad("число повторных просмотров не может быть отрицательным");
+            }
+            if let Some(false) = parsed.watched {
+                if parsed.watched_at.is_some() {
+                    return bad("дата просмотра несовместима с непросмотренным фильмом");
+                }
+            }
         }
-        _ => {}
+        "video" => {}
+        "game" => {
+            if let Some(status) = &parsed.play_status {
+                if !crate::dto::is_valid_play_status(status) {
+                    return bad(format!("неизвестный статус прохождения: {status}").as_str());
+                }
+            }
+            if let Some(hours) = parsed.hours_played {
+                if !(0.0..=100_000.0).contains(&hours) {
+                    return bad("часы должны быть от 0 до 100 000");
+                }
+            }
+        }
+        _ => {
+            let _ = has_any;
+        }
     }
     Ok(())
+}
+
+/// Оставляет только ключи, допустимые для типа `item_type`, и нормализует
+/// значения (в частности, null → отсутствие поля). Используется при смене
+/// типа произведения: чужие типу поля прогресса отбрасываются вместо ошибки,
+/// чтобы редактирование карточки не теряло совместимую часть прогресса.
+pub(crate) fn filter_progress_for_type(
+    item_type: &str,
+    progress: &serde_json::Value,
+) -> serde_json::Value {
+    let allowed = match crate::dto::allowed_progress_keys(item_type) {
+        Some(keys) => keys,
+        None => return serde_json::json!({}),
+    };
+    let Some(obj) = progress.as_object() else {
+        return serde_json::json!({});
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in obj {
+        if allowed.contains(&key.as_str()) && !value.is_null() {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    serde_json::Value::Object(out)
 }
 
 /// Общий тестовый хелпер: in-memory БД с применёнными мутациями.

@@ -2,7 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Тип-специфичный прогресс произведения (Этап A). Все поля необязательные:
+/// каждое медиа использует своё подмножество, одна модель не навязывается всем.
+///
+/// - movie/video: `watched`, `watchedAt`, `replays`, `note` (видео);
+/// - series: `season`, `episode`, `episodesWatched`;
+/// - anime: `season`, `episode`, `seasonCompleted`;
+/// - manga: `chapter`, `volume`;
+/// - book: `page`, `percent`;
+/// - game: `playStatus`, `startedAt`, `completedAt`, `hoursPlayed`, `note`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     /// Сезон для сериалов/аниме (1-based).
@@ -14,12 +23,99 @@ pub struct Progress {
     /// Глава для манги.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter: Option<i64>,
+    /// Том для манги.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<i64>,
     /// Страница для книг.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<i64>,
     /// Процент прочитанного (0–100).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<i64>,
+    /// Фильм/видео просмотрен.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<bool>,
+    /// Дата просмотра фильма/видео (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched_at: Option<String>,
+    /// Число повторных просмотров фильма (0 = просмотрен один раз).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replays: Option<i64>,
+    /// Просмотренные серии сериала (суммарно по всем сезонам).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episodes_watched: Option<i64>,
+    /// Текущий сезон аниме завершён.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_completed: Option<bool>,
+    /// Статус прохождения игры: not_started | playing | on_hold | completed |
+    /// abandoned | completed_100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_status: Option<String>,
+    /// Дата начала прохождения игры.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Дата завершения игры.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_completed_at: Option<String>,
+    /// Проведённые часы (приблизительные или указанные пользователем).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours_played: Option<f64>,
+    /// Заметка пользователя о текущем прогрессе (игры, видео).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Ключи прогресса, допустимые для каждого типа медиа. Вне подмножества —
+/// ошибка валидации, чтобы чужие поля не мусорили карточку и статистику.
+pub const PROGRESS_KEYS_BY_TYPE: &[(&str, &[&str])] = &[
+    ("movie", &["watched", "watchedAt", "replays"]),
+    ("series", &["season", "episode", "episodesWatched"]),
+    ("anime", &["season", "episode", "seasonCompleted"]),
+    ("manga", &["chapter", "volume"]),
+    ("book", &["page", "percent"]),
+    ("video", &["watched", "watchedAt", "note"]),
+    (
+        "game",
+        &[
+            "playStatus",
+            "startedAt",
+            "completedAt",
+            "hoursPlayed",
+            "note",
+        ],
+    ),
+];
+
+pub fn allowed_progress_keys(item_type: &str) -> Option<&'static [&'static str]> {
+    PROGRESS_KEYS_BY_TYPE
+        .iter()
+        .find(|(t, _)| *t == item_type)
+        .map(|(_, keys)| *keys)
+}
+
+/// Статусы прохождения игры.
+pub const GAME_PLAY_STATUSES: [&str; 6] = [
+    "not_started",
+    "playing",
+    "on_hold",
+    "completed",
+    "abandoned",
+    "completed_100",
+];
+
+pub fn is_valid_play_status(value: &str) -> bool {
+    GAME_PLAY_STATUSES.contains(&value)
+}
+
+/// Значимое изменение прогресса для истории записи (Этап A).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<serde_json::Value>,
+    #[serde(default)]
+    pub to: Option<serde_json::Value>,
+    pub changed_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +173,9 @@ pub struct MediaItem {
     pub completed_at: Option<String>,
     #[serde(default)]
     pub snoozed_until: Option<String>,
+    /// Дата последнего взаимодействия (прогресс, статус, оценка); миграция 5.
+    #[serde(default)]
+    pub last_interaction_at: Option<String>,
     /// Только в ответах get_recommendations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommendation_score: Option<f64>,
