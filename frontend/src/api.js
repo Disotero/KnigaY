@@ -2188,7 +2188,16 @@ export const api = {
 
   // ---- Этап D: планировщик ----
   async generatePlan(input) {
-    if (this.isTauri()) return await invoke("generate_plan", { input });
+    if (this.isTauri())
+      return await invoke("generate_plan", {
+        input: {
+          timeMinutes: input.timeMinutes ?? input.time_minutes ?? 120,
+          date: input.date || "",
+          mood: input.mood || null,
+          types: input.types || [],
+          count: input.count ?? 3,
+        },
+      });
     // Demo: простой подбор по времени с уважением бюджета.
     const s = getDemoState();
     const live = s.items.filter((x) => !x.deletedAt);
@@ -2230,7 +2239,23 @@ export const api = {
   },
   async savePlan(title, planDate, input, entries) {
     if (this.isTauri())
-      return await invoke("save_plan", { title, planDate, input, entries });
+      return await invoke("save_plan", {
+        title,
+        planDate,
+        input: {
+          timeMinutes: input.timeMinutes ?? input.time_minutes ?? 120,
+          date: input.date || "",
+          mood: input.mood || null,
+          types: input.types || [],
+          count: input.count ?? 3,
+        },
+        entries: (entries || []).map((entry) => ({
+          itemId: entry.itemId ?? entry.item_id,
+          status: entry.status,
+          position: entry.position,
+          actualMinutes: entry.actualMinutes ?? entry.actual_minutes ?? null,
+        })),
+      });
     const plan = {
       id: uid("plan"),
       title,
@@ -2256,7 +2281,16 @@ export const api = {
     return deepCopy(getDemoState().plans.find((p) => p.id === id) || null);
   },
   async updatePlan(id, entries) {
-    if (this.isTauri()) return await invoke("update_plan", { id, entries });
+    if (this.isTauri())
+      return await invoke("update_plan", {
+        id,
+        entries: (entries || []).map((entry) => ({
+          itemId: entry.itemId ?? entry.item_id,
+          status: entry.status,
+          position: entry.position,
+          actualMinutes: entry.actualMinutes ?? entry.actual_minutes ?? null,
+        })),
+      });
     return updateDemo((s) => {
       const plan = s.plans.find((p) => p.id === id);
       if (plan) {
