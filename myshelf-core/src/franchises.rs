@@ -496,7 +496,7 @@ pub mod tests {
                 .is_err());
             assert!(repo
                 .create_franchise(&FranchiseInput {
-                    title: "Х".repeat(121).into(),
+                    title: "Х".repeat(121),
                     description: None,
                     cover: None,
                     order_mode: None,
