@@ -94,11 +94,46 @@ const state = {
   recHistory: [],
   recHistoryLoading: false,
   recHistoryError: "",
+  // Раздел «Продолжить» (Этап B): последние загруженные записи.
+  continueEntries: [],
+  // Планировщик (Этап D): параметры и сгенерированные предложения.
+  planDraft: {
+    timeMinutes: 120,
+    mood: "any",
+    types: [],
+    count: 3,
+    date: new Date().toISOString().slice(0, 10),
+  },
+  planSuggestions: [],
+  planLoading: false,
+  planSaving: false,
+  // Открытая франшиза (Этап E).
+  franchisePage: null,
+  franchiseDetail: null,
+  savedPlans: [],
+  franchises: [],
+  smartCollections: [],
+  smartDraft: { types: [], statuses: [] },
+  // Область жанровых предпочтений профиля: "all" или тип медиа (Этап C).
+  prefTypeScope: "all",
+  // Статистика (Этап F): выбранный период.
+  statsPeriod: "month",
+  statsDetailed: null,
+  statsLoading: false,
+  statsError: "",
 };
 const view = document.getElementById("view");
 const modalRoot = document.getElementById("modal-root");
 const bottomNav = document.getElementById("bottom-nav");
 
+// Список значений из строки через запятую (поля правил умных коллекций).
+function splitChips(id) {
+  const raw = document.getElementById(id)?.value || "";
+  return raw
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
 function esc(value = "") {
   return String(value).replace(
     /[&<>"']/g,
@@ -114,6 +149,12 @@ const ICON_PATHS = {
   play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
 };
+// Дата «YYYY-MM-DD» из RFC 3339 для input[type=date]; пусто — без даты.
+function dateOnly(raw) {
+  if (!raw) return "";
+  const str = String(raw);
+  return str.length >= 10 ? str.slice(0, 10) : "";
+}
 function uiIcon(name, size = 20) {
   const path = ICON_PATHS[name];
   return path
@@ -320,9 +361,23 @@ function applyItemUpdate(updated) {
 }
 // Обновляет видимые строки «Продолжить» без перерисовки страницы.
 function patchProgressRows(item) {
-  const selector = `.progress-row[data-id="${CSS.escape(item.id)}"]`;
+  // Строки главной/полки — компактный формат progressRow.
+  const selector = `.progress-row[data-id="${CSS.escape(item.id)}"]:not(.continue-row)`;
   for (const row of document.querySelectorAll(selector)) {
     row.outerHTML = progressRow(item);
+  }
+  // Страница «Продолжить»: обновляем строку с новыми сводкой/процентом/датой.
+  const entry = state.continueEntries.find((e) => e.item.id === item.id);
+  if (entry) {
+    const continueEl = document.querySelector(
+      `.continue-row[data-id="${CSS.escape(item.id)}"]`,
+    );
+    if (continueEl) {
+      entry.item = item;
+      entry.progressPercent = continuePercent(item);
+      entry.progressSummary = continueSummary(item);
+      continueEl.outerHTML = continueRow(entry);
+    }
   }
 }
 async function refreshStatsOnly() {
@@ -416,6 +471,10 @@ async function render() {
   else if (state.page === "progress") renderProgress();
   else if (state.page === "profile") renderProfile();
   else if (state.page === "events") await renderEvents();
+  else if (state.page === "plan") await renderPlan();
+  else if (state.page === "collections") await renderCollections();
+  else if (state.page === "stats") await renderStats();
+  else if (state.page === "franchise") await renderFranchisePage();
   else if (state.page === "recHistory") await renderRecHistory();
   // Порядок важен: сперва содержимое, затем сброс прокрутки и анимация.
   // Раньше класс page-in вешался до await — анимировался ещё старый экран,
@@ -584,7 +643,7 @@ function renderHomeMarkup() {
     .slice(0, 8);
   const otherRecs = state.recommendations.filter((x) => x.id !== featured?.id);
   view.innerHTML = `
-  <div class="topline" data-tauri-drag-region><div class="top-tabs"><button class="top-tab active" data-action="home-tab">Для тебя</button><button class="top-tab" data-action="go-library">Моё</button></div><div class="top-actions"><button class="icon-btn" title="Поиск" data-action="search">${uiIcon("search", 18)}</button><button class="icon-btn" title="Добавить" data-action="add">${uiIcon("plus", 18)}</button></div></div>
+  <div class="topline" data-tauri-drag-region><div class="top-tabs"><button class="top-tab active" data-action="home-tab">Для тебя</button><button class="top-tab" data-action="go-library">Моё</button><button class="top-tab" data-action="go-events">События</button><button class="top-tab" data-action="go-stats">Статистика</button></div><div class="top-actions"><button class="icon-btn" title="Поиск" data-action="search">${uiIcon("search", 18)}</button><button class="icon-btn" title="Добавить" data-action="add">${uiIcon("plus", 18)}</button></div></div>
   ${featured ? `<section class="hero"><div class="hero-art" style="background-image:linear-gradient(0deg,#060708 0%,transparent 80%),url('${cover(featured)}')"></div><div class="hero-content"><div class="eyebrow">ТВОЙ СЛЕДУЮЩИЙ ВЫБОР</div><h1>${esc(featured.title)}</h1><div class="hero-meta">${esc(metadata(featured))}</div><div class="hero-copy">${esc(featured.reason || featured.description || "Произведение из твоей библиотеки, которое стоит открыть сегодня.")}</div><div class="hero-actions"><button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button><button class="btn btn-ghost" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button></div></div></section>` : `<section class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>Твоя полка пока ждёт первых историй</strong><p>Добавь фильмы, книги, сериалы или мангу — соберём первую подборку.</p><button class="btn btn-primary" data-action="add">${uiIcon("plus", 14)} Добавить</button></section>`}
   <section class="time-panel"><div class="time-head"><strong>Сколько у тебя времени?</strong><span>Сейчас: ${esc(timeOfDay())}</span></div><div class="chip-row">${[
     [30, "До 30 мин."],
@@ -802,12 +861,451 @@ function collectionModalForm(existing = null, forItemId = null) {
    <div class="field full"><label>Описание</label><input name="description" value="${esc(c.description || "")}" placeholder="Необязательно"></div>
   </div><div class="form-actions"><button type="button" class="btn" data-action="close-modal">Отмена</button><button type="submit" class="btn btn-primary">${existing ? "Сохранить" : "Создать"}</button></div></form>`);
 }
-function renderProgress() {
-  const items = state.items.filter((x) =>
-    ["in_progress", "paused"].includes(x.status),
+// ============================================================
+// Этап D: страница «План»
+// ============================================================
+const PLAN_MOODS = [
+  ["any", "Любое"],
+  ["light", "Лёгкое"],
+  ["intense", "Напряжённое"],
+  ["serious", "Серьёзное"],
+  ["unusual", "Необычное"],
+];
+const PLAN_TYPES = [
+  ["movie", "Фильмы"],
+  ["series", "Сериалы"],
+  ["anime", "Аниме"],
+  ["manga", "Манга"],
+  ["book", "Книги"],
+  ["video", "Видео"],
+  ["game", "Игры"],
+];
+
+async function renderPlan() {
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">План</h1><div class="page-caption">Готовая последовательность занятий из твоей библиотеки</div></div></div>
+  <section class="section"><div class="settings-group"><h3>ЧТО ЕСТЬ ВРЕМЯ</h3>
+    <div class="field"><label>Свободное время, минут</label><input id="plan-time" type="number" min="15" max="1440" step="15" value="${state.planDraft.timeMinutes}"></div>
+    <div class="form-grid" style="margin-top:8px">
+      <div class="field"><label>Дата</label><input id="plan-date" type="date" value="${esc(state.planDraft.date)}"></div>
+      <div class="field"><label>Настроение</label><select id="plan-mood">${PLAN_MOODS.map(([v, l]) => `<option value="${v}" ${state.planDraft.mood === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="field"><label>Занятий</label><select id="plan-count">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${state.planDraft.count === n ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+    </div>
+    <div class="chip-row" style="margin-top:8px">${PLAN_TYPES.map(([v, l]) => `<button class="chip ${state.planDraft.types.includes(v) ? "active" : ""}" data-action="plan-type" data-value="${v}">${l}</button>`).join("")}</div>
+    <div class="section-sub" style="margin-top:6px">Пустой выбор типов — любые занятия. Длительности книг и игр планировщик не выдумывает: укажи оценку в карточке произведения.</div>
+    <button class="btn btn-primary btn-small" data-action="plan-generate" id="plan-generate-btn" style="margin-top:10px">${state.planLoading ? "Собираем…" : "Собрать план"}</button>
+  </div></section>
+  <section class="section" id="plan-suggestions"></section>
+  <section class="section"><div id="plan-saved"><div class="loading">Загружаем сохранённые планы…</div></div></section>`;
+  renderPlanSuggestions();
+  await renderSavedPlans();
+}
+
+function renderPlanSuggestions() {
+  const box = document.getElementById("plan-suggestions");
+  if (!box) return;
+  if (!state.planSuggestions.length) {
+    box.innerHTML = "";
+    return;
+  }
+  const totalKnown = state.planSuggestions.reduce(
+    (sum, s) => sum + (s.estimatedMinutes || 0),
+    0,
   );
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты уже начал смотреть или читать</div></div></div>${items.length ? `<div class="progress-list">${items.map(progressRow).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("play", 28)}</div><strong>Пока нечего продолжать</strong><p>Когда начнёшь смотреть или читать что-то из библиотеки, оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="go-library">Открыть полку</button></div>`}
+  const unknown = state.planSuggestions.filter((s) => !s.durationKnown).length;
+  box.innerHTML = `${sectionHead("Предложения", "", `Известное время: ${totalKnown} мин.${unknown ? ` · ${unknown} без известной длительности` : ""}`)}
+  <div class="progress-list">${state.planSuggestions.map(planSuggestionRow).join("")}</div>
+  <button class="btn btn-primary btn-small" data-action="plan-save" style="margin-top:10px">Сохранить план</button>`;
+}
+
+function planSuggestionRow(s) {
+  const durText = s.durationKnown
+    ? `${s.estimatedMinutes} мин.`
+    : "длительность неизвестна";
+  return `<div class="progress-row" data-action="detail" data-id="${esc(s.item.id)}">
+    <div class="cover"><img src="${cover(s.item)}" alt=""></div>
+    <div class="progress-info"><b>${esc(s.item.title)}</b><small>${esc(s.reason)} · ${esc(durText)}</small>
+    <small style="opacity:.6">${esc(typeLabel(s.item.type))}</small></div>
+    <span class="chevron">›</span></div>`;
+}
+
+async function renderSavedPlans() {
+  const box = document.getElementById("plan-saved");
+  if (!box) return;
+  try {
+    const plans = (await api.listPlans()) || [];
+    state.savedPlans = plans;
+    if (!plans.length) {
+      box.innerHTML = `<div class="section-sub">Сохранённых планов пока нет. Собери план и сохрани его — он появится здесь.</div>`;
+      return;
+    }
+    box.innerHTML = `${sectionHead("Сохранённые планы")}
+    ${plans
+      .map(
+        (
+          plan,
+        ) => `<div class="settings-group"><h3>${esc(plan.title)} · ${esc(plan.planDate)}</h3>
+        ${plan.entries
+          .map((entry, index) => planEntryRow(plan, entry, index))
+          .join("")}
+        <div class="detail-actions" style="margin-top:8px"><button class="btn btn-small btn-danger" data-action="plan-delete" data-id="${esc(plan.id)}">Удалить план</button></div></div>`,
+      )
+      .join("")}`;
+  } catch (err) {
+    box.innerHTML = `<div class="section-sub">${esc(errorMessage(err, "Не удалось загрузить планы"))}</div>`;
+  }
+}
+
+function planEntryRow(plan, entry, index) {
+  const item = getItem(entry.item_id);
+  const title = item ? item.title : entry.item_id;
+  const statusMark =
+    entry.status === "done" ? "✓" : entry.status === "skipped" ? "×" : "•";
+  const actual = entry.actualMinutes
+    ? ` · ${entry.actualMinutes} мин. факт`
+    : "";
+  return `<div class="setting-row plan-entry ${entry.status === "done" ? "plan-done" : ""}" data-plan="${esc(plan.id)}" data-index="${index}">
+    <div><b><span class="plan-mark">${statusMark}</span> ${esc(title)}</b>
+    <small>${entry.status === "done" ? "Выполнено" : entry.status === "skipped" ? "Пропущено" : "Запланировано"}${actual}</small></div>
+    <div class="detail-actions" style="margin:0;gap:5px">
+      <button class="btn btn-small" data-action="plan-entry-done" data-id="${esc(plan.id)}" data-index="${index}" title="Отметить выполненным">✓</button>
+      <button class="btn btn-small" data-action="plan-entry-skip" data-id="${esc(plan.id)}" data-index="${index}" title="Исключить">×</button>
+      <button class="btn btn-small" data-action="plan-entry-up" data-id="${esc(plan.id)}" data-index="${index}" title="Выше">↑</button>
+      <button class="btn btn-small" data-action="plan-entry-down" data-id="${esc(plan.id)}" data-index="${index}" title="Ниже">↓</button>
+    </div></div>`;
+}
+
+// ============================================================
+// Этап G + E: страница «Коллекции» (ручные + умные + франшизы)
+// ============================================================
+async function renderCollections() {
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Коллекции</h1><div class="page-caption">Ручные подборки, умные фильтры и франшизы</div></div></div>
+  <section class="section"><div id="collections-list"><div class="loading">Загружаем…</div></div></section>
+  <section class="section">${sectionHead("Умные коллекции", "", "Сохранённые фильтры обновляются сами")}<div id="smart-list"><div class="loading">Загружаем…</div></div></section>
+  <section class="section">${sectionHead("Франшизы", "", "Серии, циклы и вселенные")}<div id="franchise-list"><div class="loading">Загружаем…</div></div></section>`;
+  try {
+    const collections = (await api.listCollections()) || [];
+    state.collections = collections;
+    const box = document.getElementById("collections-list");
+    if (box) {
+      box.innerHTML = collections.length
+        ? collections
+            .map(
+              (c) =>
+                `<div class="setting-row"><div>${esc(c.name)}<small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><button class="btn btn-small" data-action="open-collection" data-id="${esc(c.id)}">Открыть</button></div>`,
+            )
+            .join("")
+        : `<div class="section-sub">Ручных коллекций пока нет — они создаются из карточки произведения («В коллекцию») или в профиле.</div>`;
+    }
+  } catch (err) {
+    const box = document.getElementById("collections-list");
+    if (box)
+      box.innerHTML = `<div class="section-sub">${esc(errorMessage(err, "Не удалось загрузить коллекции"))}</div>`;
+  }
+  try {
+    const smart = (await api.listSmartCollections()) || [];
+    state.smartCollections = smart;
+    const box = document.getElementById("smart-list");
+    if (box) {
+      box.innerHTML = `${smart.length ? smart.map(smartCollectionRow).join("") : `<div class="section-sub">Умных коллекций нет. Создай правило — например «незавершённые сериалы» или «лучшие оценки».</div>`}
+      <button class="btn btn-small" data-action="smart-create" style="margin-top:8px">Новая умная коллекция</button>`;
+    }
+  } catch (err) {
+    const box = document.getElementById("smart-list");
+    if (box)
+      box.innerHTML = `<div class="section-sub">${esc(errorMessage(err, "Не удалось загрузить умные коллекции"))}</div>`;
+  }
+  try {
+    const franchises = (await api.listFranchises()) || [];
+    state.franchises = franchises;
+    const box = document.getElementById("franchise-list");
+    if (box) {
+      box.innerHTML = `${franchises.length ? franchises.map(franchiseRow).join("") : `<div class="section-sub">Франшиз нет. Объедини фильмы серии, книги цикла или игру с адаптациями.</div>`}
+      <button class="btn btn-small" data-action="franchise-create" style="margin-top:8px">Новая франшиза</button>`;
+    }
+  } catch (err) {
+    const box = document.getElementById("franchise-list");
+    if (box)
+      box.innerHTML = `<div class="section-sub">${esc(errorMessage(err, "Не удалось загрузить франшизы"))}</div>`;
+  }
+}
+
+function smartCollectionRow(c) {
+  const rules = c.rules || {};
+  const parts = [];
+  if (rules.statuses?.length)
+    parts.push(`статусы: ${rules.statuses.join(", ")}`);
+  if (rules.tags?.length) parts.push(`теги: ${rules.tags.join(", ")}`);
+  if (rules.genres?.length) parts.push(`жанры: ${rules.genres.join(", ")}`);
+  if (rules.types?.length)
+    parts.push(`типы: ${rules.types.map(typeLabel).join(", ")}`);
+  if (rules.minRating) parts.push(`оценка ≥ ${rules.minRating}`);
+  if (rules.unwatched) parts.push("не просмотренные");
+  if (rules.staleDays) parts.push(`без движения ${rules.staleDays}+ дн.`);
+  if (rules.minPercent != null || rules.maxPercent != null)
+    parts.push(`прогресс ${rules.minPercent ?? 0}–${rules.maxPercent ?? 100}%`);
+  return `<div class="setting-row"><div>${esc(c.name)}<small>${c.itemCount} совпадений · ${esc(parts.join(" · ") || "все записи")}</small></div>
+  <div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="smart-open" data-id="${esc(c.id)}">Открыть</button><button class="btn btn-small btn-danger" data-action="smart-delete" data-id="${esc(c.id)}">Удалить</button></div></div>`;
+}
+
+function franchiseRow(f) {
+  return `<div class="setting-row"><div>${esc(f.title)}<small>${f.partCount} частей${f.description ? " · " + esc(f.description) : ""}${f.orderMode === "official" ? " · официальный порядок" : ""}</small></div>
+  <button class="btn btn-small" data-action="go-franchise" data-id="${esc(f.id)}">Открыть</button></div>`;
+}
+
+// ============================================================
+// Этап E: карточка франшизы
+// ============================================================
+async function renderFranchisePage() {
+  const id = state.franchisePage;
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Франшиза</h1></div><button class="btn btn-small" data-action="go-collections">К коллекциям</button></div><div id="franchise-body"><div class="loading">Загружаем…</div></div>`;
+  let card;
+  try {
+    card = await api.getFranchise(id);
+  } catch (err) {
+    const box = document.getElementById("franchise-body");
+    if (box)
+      box.innerHTML = `<div class="empty-state"><strong>${esc(errorMessage(err, "Франшиза не найдена"))}</strong></div>`;
+    return;
+  }
+  if (!card) {
+    const box = document.getElementById("franchise-body");
+    if (box)
+      box.innerHTML = `<div class="empty-state"><strong>Франшиза не найдена</strong></div>`;
+    return;
+  }
+  state.franchiseDetail = card;
+  const box = document.getElementById("franchise-body");
+  if (!box) return;
+  const items = card.items;
+  box.innerHTML = `<div class="detail-meta">${esc(card.franchise.description || "")} · ${items.length} частей · порядок: ${card.franchise.orderMode === "official" ? "официальный" : "пользовательский"}</div>
+  <div class="detail-actions" style="margin:10px 0"><button class="btn btn-small" data-action="franchise-toggle-order" data-id="${esc(card.franchise.id)}">${card.franchise.orderMode === "official" ? "Показывать пользовательский порядок" : "Показывать официальный порядок"}</button><button class="btn btn-small" data-action="franchise-add-existing" data-id="${esc(card.franchise.id)}">Добавить произведение</button><button class="btn btn-small btn-danger" data-action="franchise-delete" data-id="${esc(card.franchise.id)}">Удалить франшизу</button></div>
+  ${
+    items.length
+      ? items
+          .map((item, index) => {
+            const done = item.status === "completed";
+            return `<div class="setting-row franchise-part ${done ? "plan-done" : ""}">
+        <div><b>${index + 1}. ${esc(item.title)}</b><small>${esc(typeLabel(item.type))} · ${esc(statusLabel(item.status))}</small></div>
+        <div class="detail-actions" style="margin:0;gap:5px">
+          <button class="btn btn-small" data-action="detail" data-id="${esc(item.id)}">Карточка</button>
+          ${index > 0 ? `<button class="btn btn-small" data-action="franchise-part-up" data-id="${esc(card.franchise.id)}" data-index="${index}" title="Выше">↑</button>` : ""}
+          ${index < items.length - 1 ? `<button class="btn btn-small" data-action="franchise-part-down" data-id="${esc(card.franchise.id)}" data-index="${index}" title="Ниже">↓</button>` : ""}
+          <button class="btn btn-small btn-danger" data-action="franchise-part-remove" data-id="${esc(card.franchise.id)}" data-item="${esc(item.id)}" title="Убрать">×</button>
+        </div></div>`;
+          })
+          .join("")
+      : `<div class="empty-state"><strong>Пока пусто</strong><p>Добавь произведения из библиотеки кнопкой «Добавить произведение».</p></div>`
+  }`;
+}
+
+// ============================================================
+// Этап F: страница «Статистика»
+// ============================================================
+const STAT_PERIODS = [
+  ["month", "Месяц"],
+  ["quarter", "Квартал"],
+  ["year", "Год"],
+  ["all", "Всё время"],
+];
+
+async function renderStats() {
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Статистика</h1><div class="page-caption">Только реальные данные — без выдуманных часов</div></div></div>
+  <div class="chip-row">${STAT_PERIODS.map(([v, l]) => `<button class="chip ${state.statsPeriod === v ? "active" : ""}" data-action="stats-period" data-value="${v}">${l}</button>`).join("")}</div>
+  <div id="stats-body"><div class="loading">Считаем…</div></div>`;
+  let stats;
+  try {
+    stats = await api.getStatsDetailed(state.statsPeriod);
+    state.statsDetailed = stats;
+  } catch (err) {
+    const box = document.getElementById("stats-body");
+    if (box)
+      box.innerHTML = `<div class="empty-state"><strong>${esc(errorMessage(err, "Не удалось посчитать статистику"))}</strong></div>`;
+    return;
+  }
+  const box = document.getElementById("stats-body");
+  if (!box) return;
+  const typeCounts = Object.entries(stats.completedByType || {}).sort(
+    (a, b) => b[1] - a[1],
+  );
+  const maxGenre = Math.max(
+    1,
+    ...(stats.genreDistribution || []).map((g) => g.count),
+  );
+  const minutesTotal = Object.values(stats.timeByType || {}).reduce(
+    (a, b) => a + b,
+    0,
+  );
+  box.innerHTML = `
+  <div class="stats-grid"><div class="stat-box"><strong>${stats.totalCompleted}</strong><span>Завершено за период</span></div>
+  <div class="stat-box"><strong>${stats.watchedMovies}</strong><span>Фильмов просмотрено</span></div></div>
+  <div class="stats-grid stats-second"><div class="stat-box"><strong>${stats.booksFinished}</strong><span>Книг прочитано</span></div>
+  <div class="stat-box"><strong>${stats.gamesCompleted}</strong><span>Игр пройдено</span></div></div>
+  ${typeCounts.length ? `<section class="section"><h3 class="section-title">ЗАВЕРШЕНИЯ ПО ТИПАМ</h3>${typeCounts.map(([type, count]) => `<div class="setting-row"><div>${esc(typeLabel(type))}</div><span class="chip active">${count}</span></div>`).join("")}</section>` : ""}
+  ${
+    stats.genreDistribution?.length
+      ? `<section class="section"><h3 class="section-title">ЖАНРЫ ЗАВЕРШЁННОГО</h3>${stats.genreDistribution
+          .slice(0, 8)
+          .map(
+            (g) =>
+              `<div class="stat-genre"><span>${esc(g.genre)}</span><div class="stat-bar"><i style="width:${Math.max(6, (g.count * 100) / maxGenre)}%"></i></div><b>${g.count}</b></div>`,
+          )
+          .join("")}</section>`
+      : ""
+  }
+  ${stats.mangaChapters > 0 ? `<section class="section"><div class="setting-row"><div>Главы манги<small>по максимальной достигнутой главе</small></div><span class="chip active">${stats.mangaChapters}</span></div></section>` : ""}
+  ${
+    minutesTotal > 0
+      ? `<section class="section"><h3 class="section-title">ИЗВЕСТНОЕ ВРЕМЯ</h3>${Object.entries(
+          stats.timeByType || {},
+        )
+          .map(
+            ([type, minutes]) =>
+              `<div class="setting-row"><div>${esc(typeLabel(type))}</div><span class="chip active">${formatHours(minutes)}</span></div>`,
+          )
+          .join(
+            "",
+          )}<div class="section-sub" style="margin-top:6px">Только известные данные: длительность фильмов/видео и указанные тобой часы игр.</div></section>`
+      : ""
+  }
+  ${
+    stats.ratingDynamics?.length
+      ? `<section class="section"><h3 class="section-title">ДИНАМИКА ОЦЕНОК</h3>${stats.ratingDynamics
+          .slice(-6)
+          .map(
+            (p) =>
+              `<div class="setting-row"><div>${esc(p.month)}</div><small>${p.average != null ? `средняя ${p.average.toFixed(1)} · ${p.count} оценок` : `завершений: ${p.completions ?? 0}`}</small></div>`,
+          )
+          .join("")}</section>`
+      : ""
+  }
+  ${state.statsPeriod === "year" ? `<section class="section"><div class="advent"><div class="advent-top"><span class="advent-label">ИТОГ ГОДА · ${esc(stats.period)}</span></div><h2>${stats.totalCompleted} завершений</h2><p>${stats.topGenre ? `Любимый жанр года — ${esc(stats.topGenre)}. ` : ""}${stats.topType ? `Больше всего завершено ${esc(typeLabel(stats.topType).toLowerCase())}. ` : ""}${stats.averageRating != null ? `Средняя оценка — ${stats.averageRating.toFixed(1)}/10.` : ""}</p></div></section>` : ""}
+  ${stats.totalCompleted === 0 && !stats.ratingDynamics?.length ? `<div class="empty-state"><strong>За этот период данных нет</strong><p>Заверши что-нибудь из «Продолжить» — статистика соберётся сама.</p></div>` : ""}`;
+}
+
+function formatHours(minutes) {
+  if (minutes >= 60) {
+    const hours = Math.round((minutes / 60) * 10) / 10;
+    return `${hours} ч`;
+  }
+  return `${minutes} мин`;
+}
+
+function openSmartCollectionModal() {
+  state.smartDraft = { types: [], statuses: [] };
+  openModal(`<div class="modal-head"><h2>Новая умная коллекция</h2><button class="close-btn" data-action="close-modal"></button></div>
+  <div class="field"><label>Название</label><input id="smart-name" placeholder="Например: Незавершённые сериалы"></div>
+  <div class="field" style="margin-top:8px"><label>Теги (через запятую)</label><input id="smart-tags" placeholder="winter, marathon"></div>
+  <div class="field" style="margin-top:8px"><label>Жанры (через запятую)</label><input id="smart-genres" placeholder="Драма, Фантастика"></div>
+  <div class="field" style="margin-top:8px"><label>Типы</label><div class="chip-row">${PLAN_TYPES.map(([v, l]) => `<button class="chip" data-action="smart-draft-type" data-value="${v}">${l}</button>`).join("")}</div></div>
+  <div class="field" style="margin-top:8px"><label>Статусы</label><div class="chip-row">${[
+    ["want", "Хочу"],
+    ["in_progress", "В процессе"],
+    ["paused", "Пауза"],
+    ["deferred", "Отложено"],
+  ]
+    .map(
+      ([v, l]) =>
+        `<button class="chip" data-action="smart-draft-status" data-value="${v}">${l}</button>`,
+    )
+    .join("")}</div></div>
+  <div class="form-grid" style="margin-top:8px">
+    <div class="field"><label>Оценка не ниже</label><select id="smart-rating"><option value="">любая</option>${Array.from({ length: 10 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join("")}</select></div>
+    <div class="field"><label>Без движения, дней</label><input id="smart-stale" type="number" min="1" placeholder="напр. 30"></div>
+    <div class="field"><label>Прогресс от, %</label><input id="smart-min-percent" type="number" min="0" max="100"></div>
+    <div class="field"><label>Прогресс до, %</label><input id="smart-max-percent" type="number" min="0" max="100"></div>
+  </div>
+  <label class="check-row" style="margin-top:8px"><input id="smart-unwatched" type="checkbox"> Ещё не просмотренные</label>
+  <div class="form-actions"><button class="btn btn-primary" data-action="smart-save">Создать</button></div>`);
+}
+
+function openSmartCollectionItems(smart, items) {
+  openModal(`<div class="modal-head"><h2>${esc(smart.name)}</h2><button class="close-btn" data-action="close-modal"></button></div>
+  <div class="modal-note">Подборка пересчитывается автоматически: добавишь или изменишь произведения — состав обновится.</div>
+  ${items.length ? items.map((item) => `<div class="setting-row"><div>${esc(item.title)}<small>${esc(typeLabel(item.type))} · ${esc(statusLabel(item.status))}</small></div><button class="btn btn-small" data-action="detail" data-id="${esc(item.id)}">Карточка</button></div>`).join("") : `<div class="empty-state"><strong>Совпадений нет</strong><p>Изменить библиотеку — подборка обновится сама.</p></div>`}`);
+}
+
+function openFranchiseModal() {
+  openModal(`<div class="modal-head"><h2>Новая франшиза</h2><button class="close-btn" data-action="close-modal"></button></div>
+  <div class="field"><label>Название</label><input id="franchise-title" placeholder="Например: Вселенная Дюны"></div>
+  <div class="field" style="margin-top:8px"><label>Описание</label><textarea id="franchise-description" placeholder="Фильмы, книги и игры одной вселенной"></textarea></div>
+  <div class="field" style="margin-top:8px"><label>Порядок по умолчанию</label><select id="franchise-order"><option value="custom">Пользовательский</option><option value="official">Официальный</option></select></div>
+  <div class="modal-note">Связи создаются вручную — KnigaY не объединяет произведения по совпадению названий.</div>
+  <div class="form-actions"><button class="btn btn-primary" data-action="franchise-save">Создать</button></div>`);
+}
+
+function openFranchiseAddModal(franchiseId) {
+  const library = state.items.filter(
+    (item) => !["completed", "dropped"].includes(item.status),
+  );
+  openModal(`<div class="modal-head"><h2>Добавить во франшизу</h2><button class="close-btn" data-action="close-modal"></button></div>
+  ${library.length ? library.map((item) => `<div class="setting-row"><div>${esc(item.title)}<small>${esc(typeLabel(item.type))}</small></div><button class="btn btn-small" data-action="franchise-add-pick" data-id="${esc(franchiseId)}" data-item="${esc(item.id)}">Добавить</button></div>`).join("") : `<div class="empty-state"><strong>В библиотеке нет подходящих записей</strong></div>`}`);
+}
+
+async function renderProgress() {
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты начал и не закончил — в одном месте</div></div></div><div id="continue-list"><div class="loading">Загружаем…</div></div>
   <section class="section">${sectionHead("Недавно завершено", "go-completed")}${horizontalCards(state.items.filter((x) => x.status === "completed").slice(0, 6))}</section>`;
+  let entries = [];
+  let error = "";
+  try {
+    entries = (await api.getContinueItems()) || [];
+  } catch (err) {
+    error = errorMessage(err, "Не удалось загрузить список");
+  }
+  if (state.page !== "progress") return;
+  const list = document.getElementById("continue-list");
+  if (!list) return;
+  if (error) {
+    list.innerHTML = `<div class="empty-state"><strong>${esc(error)}</strong><button class="btn btn-small" data-action="retry-continue">Повторить</button></div>`;
+    return;
+  }
+  if (!entries.length) {
+    state.continueEntries = [];
+    list.innerHTML = `<div class="empty-state"><div class="empty-icon">${uiIcon("play", 28)}</div><strong>Пока нечего продолжать</strong><p>Когда начнёшь смотреть или читать что-то из библиотеки, оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="go-library">Открыть полку</button></div>`;
+    return;
+  }
+  state.continueEntries = entries;
+  list.innerHTML = `<div class="progress-list">${entries
+    .map(continueRow)
+    .join("")}</div>`;
+}
+
+// Строка раздела «Продолжить» (Этап B): честный прогресс, дата последнего
+// взаимодействия и быстрые действия. Завершённые и брошенные сюда не попадают.
+function continueRow(entry) {
+  const item = entry.item;
+  const pct = entry.progressPercent;
+  const when = entry.lastInteractionAt
+    ? new Date(entry.lastInteractionAt)
+    : null;
+  const whenText =
+    when && !isNaN(when.getTime())
+      ? when.toLocaleDateString("ru-RU", {
+          day: "numeric",
+          month: "short",
+        })
+      : "";
+  const bar = pct != null ? Math.max(4, Math.min(100, pct)) : null;
+  return `<div class="progress-row continue-row" data-action="detail" data-id="${esc(item.id)}">
+    <div class="cover"><img src="${cover(item)}" alt=""></div>
+    <div class="progress-info">
+      <b>${esc(item.title)}</b>
+      <small>${esc(entry.progressSummary)}</small>
+      <div class="continue-progress">${
+        bar != null
+          ? `<i style="width:${bar}%"></i>`
+          : `<i class="continue-progress-unknown" style="width:18%"></i>`
+      }</div>
+      <small class="continue-when">${whenText ? `Было ${esc(whenText)}` : ""}${pct != null ? ` · ${pct}%` : ""}</small>
+    </div>
+    <div class="continue-actions" onclick="event.stopPropagation()">
+      <button class="btn btn-primary btn-small" data-action="continue-item" data-id="${esc(item.id)}" title="Продолжить">Продолжить</button>
+      <button class="btn btn-small" data-action="detail" data-id="${esc(item.id)}">Прогресс</button>
+      <button class="btn btn-small" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button>
+      <button class="btn btn-small" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button>
+      <button class="btn btn-small btn-danger" data-action="drop-item" data-id="${esc(item.id)}">Бросить</button>
+    </div>
+    <span class="chevron">›</span>
+  </div>`;
 }
 const REC_HISTORY_KINDS = {
   shown: "Предложено",
@@ -868,6 +1366,14 @@ function renderRecHistoryMarkup() {
 }
 function renderProfile() {
   const s = state.stats || {};
+  const scope = state.prefTypeScope || "all";
+  const typeGenres = state.preferences.typeGenres || {};
+  const scopePrefs = typeGenres[scope] || {};
+  const disliked =
+    scope === "all"
+      ? state.preferences.dislikedGenres || []
+      : scopePrefs.disliked || [];
+  const weights = state.preferences.recommendationWeights || {};
   const genres = [
     "Фантастика",
     "Фэнтези",
@@ -895,13 +1401,81 @@ function renderProfile() {
       : ""
   }
   ${state.collections.length ? `<div class="settings-group"><h3>КОЛЛЕКЦИИ</h3>${state.collections.map((c) => `<div class="setting-row"><div>${esc(c.name)}<small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><button class="btn btn-small" data-action="open-collection" data-id="${esc(c.id)}">Открыть</button></div>`).join("")}</div>` : ""}
-  <div class="settings-group"><h3>ЖАНРОВЫЕ ПРЕДПОЧТЕНИЯ</h3><div class="chip-row">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div><div class="section-sub" style="margin-top:7px">Учитываются при формировании рекомендаций. Оценки постепенно корректируют профиль.</div></div>
+  <div class="settings-group"><h3>ЖАНРОВЫЕ ПРЕДПОЧТЕНИЯ</h3><div class="chip-row">${[
+    ["all", "Все типы"],
+    ["book", "Книги"],
+    ["movie", "Фильмы"],
+    ["series", "Сериалы"],
+    ["anime", "Аниме"],
+    ["manga", "Манга"],
+    ["game", "Игры"],
+    ["video", "Видео"],
+  ]
+    .map(
+      ([v, l]) =>
+        `<button class="chip ${(state.prefTypeScope || "all") === v ? "active" : ""}" data-action="pref-type" data-value="${v}">${l}</button>`,
+    )
+    .join("")}</div>
+  <div class="chip-row" style="margin-top:8px">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div>
+  <div class="chip-row" style="margin-top:6px"><b style="margin-right:6px;opacity:.7;font-size:11px">НЕЖЕЛАТЕЛЬНЫЕ:</b>${genres.map((g) => `<button class="chip ${(disliked || []).includes(g) ? "active" : ""}" data-action="dislike-genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div>
+  <div class="section-sub" style="margin-top:7px">Выбранный сверху тип сохраняет вкусы отдельно: серьёзные книги и лёгкие комедии в кино не мешают друг другу. «Все типы» — общие настройки.</div></div>
+  <div class="settings-group"><h3>ВЕСА ФАКТОРОВ РЕКОМЕНДАЦИЙ</h3><div class="form-grid">${[
+    ["genre", "Жанры"],
+    ["history", "История"],
+    ["time", "Время"],
+    ["favoriteType", "Любимый тип"],
+    ["priority", "Приоритет"],
+    ["mood", "Настроение"],
+  ]
+    .map(
+      ([key, label]) =>
+        `<div class="field"><label>${label}</label><select data-weight="${key}">${[
+          ["0.5", "Ниже"],
+          ["1", "Обычный"],
+          ["1.5", "Выше"],
+        ]
+          .map(
+            ([v, l]) =>
+              `<option value="${v}" ${String(weights[key] ?? 1) === v ? "selected" : ""}>${l}</option>`,
+          )
+          .join("")}</select></div>`,
+    )
+    .join(
+      "",
+    )}</div><div class="section-sub" style="margin-top:6px">Грубая настройка влияния факторов. Изменения применяются сразу.</div></div>
   <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div><div class="setting-row"><div>История рекомендаций<small>Что предлагалось, по каким причинам и что ты решил</small></div><button class="btn btn-small" data-action="open-rec-history">Открыть</button></div></div>
   <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
+  <div class="settings-group"><h3>СТАТИСТИКА</h3><div class="setting-row"><div>Что ты смотрел и читал<small>Завершения, жанры, известное время, итог года</small></div><button class="btn btn-small" data-action="go-stats">Открыть</button></div></div>
+  <div class="settings-group" id="hidden-list"><h3>СКРЫТЫЕ ИЗ РЕКОМЕНДАЦИЙ</h3><div class="section-sub">Загружаем…</div></div>
   <div class="settings-group"><h3>ОБНОВЛЕНИЯ</h3><div class="setting-row"><div>Проверить обновления<small>Новая версия скачивается, ставится сама, и приложение перезапустится</small></div><button class="btn btn-small" data-action="check-updates" id="check-updates-btn">Проверить</button></div><div class="section-sub" id="update-status" style="margin-top:5px">Обновления подписаны и проверяются автоматически</div></div>
   <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.2.9 · данные хранятся локально</div>`;
+  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.3.0 · данные хранятся локально</div>`;
   updateRepairCoversRow();
+  void loadHiddenList();
+}
+
+// Скрытые из рекомендаций («не показывать повторно») с возможностью вернуть.
+async function loadHiddenList() {
+  const box = document.getElementById("hidden-list");
+  if (!box) return;
+  try {
+    const hidden = (await api.getHiddenItems()) || [];
+    if (!hidden.length) {
+      box.innerHTML = `<h3>СКРЫТЫЕ ИЗ РЕКОМЕНДАЦИЙ</h3><div class="section-sub">Скрытых записей нет. Скрыть можно из карточки произведения («Не показывать»).</div>`;
+      return;
+    }
+    const rows = hidden
+      .map((id) => {
+        const item = getItem(id);
+        return item
+          ? `<div class="setting-row"><div>${esc(item.title)}</div><button class="btn btn-small" data-action="unhide-item" data-id="${esc(id)}">Вернуть</button></div>`
+          : "";
+      })
+      .join("");
+    box.innerHTML = `<h3>СКРЫТЫЕ ИЗ РЕКОМЕНДАЦИЙ</h3>${rows}`;
+  } catch {
+    // Список скрытых — необязательный блок профиля.
+  }
 }
 
 // Строка «Обложки не восстановились» в профиле: видна, только если
@@ -1209,17 +1783,99 @@ function openDetail(item) {
   state.rating = Number(item.rating || 0);
   const progress = item.progress || {};
   let progressFields = "";
-  if (["series", "anime"].includes(item.type))
-    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Сезон</label><input id="progress-season" type="number" min="1" value="${esc(progress.season || 1)}"></div><div class="field"><label>Серия</label><input id="progress-episode" type="number" min="1" value="${esc(progress.episode || 1)}"></div></div>`;
+  if (item.type === "series")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Сезон</label><input id="progress-season" type="number" min="1" value="${esc(progress.season || 1)}"></div><div class="field"><label>Серия</label><input id="progress-episode" type="number" min="1" value="${esc(progress.episode || 1)}"></div><div class="field"><label>Просмотрено серий всего</label><input id="progress-episodes-watched" type="number" min="0" value="${esc(progress.episodesWatched || 0)}"></div></div>`;
+  else if (item.type === "anime")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Сезон</label><input id="progress-season" type="number" min="1" value="${esc(progress.season || 1)}"></div><div class="field"><label>Серия</label><input id="progress-episode" type="number" min="1" value="${esc(progress.episode || 1)}"></div></div><label class="check-row" style="margin-top:8px"><input id="progress-season-completed" type="checkbox" ${progress.seasonCompleted ? "checked" : ""}> Текущий сезон завершён</label>`;
   else if (item.type === "manga")
-    progressFields = `<div class="field" style="margin-top:10px"><label>Последняя прочитанная глава</label><input id="progress-chapter" type="number" min="0" value="${esc(progress.chapter || 0)}"></div>`;
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Глава</label><input id="progress-chapter" type="number" min="0" value="${esc(progress.chapter || 0)}"></div><div class="field"><label>Том</label><input id="progress-volume" type="number" min="0" value="${esc(progress.volume || 0)}"></div></div>`;
   else if (item.type === "book")
     progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Страница</label><input id="progress-page" type="number" min="0" value="${esc(progress.page || 0)}"></div><div class="field"><label>Процент</label><input id="progress-percent" type="number" min="0" max="100" value="${esc(progress.percent || 0)}"></div></div>`;
+  else if (item.type === "movie")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><label class="check-row"><input id="progress-watched" type="checkbox" ${progress.watched ? "checked" : ""}> Просмотрен</label><div class="field"><label>Дата просмотра</label><input id="progress-watched-at" type="date" value="${esc(dateOnly(progress.watchedAt))}"></div><div class="field"><label>Повторные просмотры</label><input id="progress-replays" type="number" min="0" value="${esc(progress.replays || 0)}"></div></div>`;
+  else if (item.type === "video")
+    progressFields = `<label class="check-row" style="margin-top:10px"><input id="progress-watched" type="checkbox" ${progress.watched ? "checked" : ""}> Просмотрено</label><div class="field" style="margin-top:8px"><label>Дата просмотра</label><input id="progress-watched-at" type="date" value="${esc(dateOnly(progress.watchedAt))}"></div><div class="field" style="margin-top:8px"><label>Заметка</label><textarea id="progress-note" placeholder="Что это было">${esc(progress.note || "")}</textarea></div>`;
+  else if (item.type === "game")
+    progressFields = `<div class="form-grid" style="margin-top:10px"><div class="field"><label>Статус прохождения</label><select id="progress-play-status">${[
+      "not_started",
+      "playing",
+      "on_hold",
+      "completed",
+      "abandoned",
+      "completed_100",
+    ]
+      .map((v) => {
+        const labels = {
+          not_started: "Не начата",
+          playing: "Проходится",
+          on_hold: "Приостановлена",
+          completed: "Пройдена",
+          abandoned: "Заброшена",
+          completed_100: "Пройдена на 100%",
+        };
+        return `<option value="${v}" ${(progress.playStatus || "playing") === v ? "selected" : ""}>${labels[v]}</option>`;
+      })
+      .join(
+        "",
+      )}</select></div><div class="field"><label>Часов (примерно)</label><input id="progress-hours" type="number" min="0" step="0.5" value="${esc(progress.hoursPlayed ?? "")}"></div><div class="field"><label>Начата</label><input id="progress-started-at" type="date" value="${esc(dateOnly(progress.startedAt))}"></div><div class="field"><label>Завершена</label><input id="progress-completed-at" type="date" value="${esc(dateOnly(progress.completedAt))}"></div></div><div class="field" style="margin-top:8px"><label>Заметка о прогрессе</label><textarea id="progress-note" placeholder="Где ты сейчас в игре">${esc(progress.note || "")}</textarea></div>`;
   openModal(`<div class="modal-head"><h2>О произведении</h2><button class="close-btn" data-action="close-modal"></button></div>
   <div class="detail-layout"><div class="detail-cover">${coverPreview(item, "detail-cover-image")}</div><div><h3 class="detail-title">${esc(item.title)}</h3><div class="detail-meta">${esc(metadata(item))}</div><div class="detail-desc">${esc(item.description || "Описание не добавлено.")}</div><div class="tag-list">${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}${(item.tags || []).map((t) => `<span class="tag" style="opacity:.8">#${esc(t)}</span>`).join("")}</div><div class="modal-note">Статус: ${esc(statusLabel(item.status))}${item.rating ? ` · Твоя оценка: ${item.rating}/10` : ""}</div></div></div>
   <div class="detail-actions"><button class="btn btn-primary" data-action="start-item" data-id="${esc(item.id)}">${item.status === "in_progress" ? "Продолжить" : "Начать"}</button><button class="btn" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button><button class="btn" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button><button class="btn" data-action="skip-item" data-id="${esc(item.id)}">Не сейчас</button></div>
-  ${progressFields}<div class="settings-group"><h3>ТВОЯ ОЦЕНКА</h3><div class="rating-picker">${Array.from({ length: 10 }, (_, i) => `<button data-action="rating" data-value="${i + 1}" class="${state.rating === i + 1 ? "selected" : ""}">${i + 1}</button>`).join("")}</div><div class="field" style="margin-top:8px"><label>Личная заметка (необязательно)</label><textarea id="rating-note" placeholder="Что понравилось или запомнилось">${esc(item.ratingNote || "")}</textarea></div><button class="btn btn-primary btn-small" data-action="save-rating" data-id="${esc(item.id)}">Сохранить оценку</button></div>
+  <div class="settings-group"><h3>СОВЕТНИКУ</h3><div class="chip-row">
+    <button class="chip" data-action="feedback" data-kind="liked" data-id="${esc(item.id)}">Понравилось</button>
+    <button class="chip" data-action="feedback" data-kind="disliked" data-id="${esc(item.id)}">Не понравилось</button>
+    <button class="chip" data-action="feedback" data-kind="want_later" data-id="${esc(item.id)}">Хочу позже</button>
+    <button class="chip" data-action="feedback" data-kind="dislike_similar" data-id="${esc(item.id)}">Не предлагать подобное</button>
+    <button class="chip" data-action="feedback" data-kind="hidden" data-id="${esc(item.id)}">Не показывать</button>
+  </div><div class="section-sub" style="margin-top:6px">Обратная связь влияет на будущие рекомендации по этому жанру и типу.</div>
+  ${(item.estimatedMinutes || 0) > 0 || ["book", "manga", "game"].includes(item.type) ? `<div class="form-grid" style="margin-top:8px"><div class="field"><label>Моя оценка длительности, мин</label><div style="display:flex;gap:6px"><input id="est-minutes" type="number" min="0" step="5" value="${esc(item.estimatedMinutes || "")}" placeholder="напр. 40"><button class="btn btn-small" data-action="est-minutes-save" data-id="${esc(item.id)}">ОК</button></div></div></div><div class="section-sub">Учитывается планировщиком для книг, манги и игр без фактической длительности.</div>` : ""}
+  </div>
+  <div class="settings-group" id="franchise-membership"><h3>ФРАНШИЗЫ</h3><div class="section-sub">Загружаем…</div></div>
+  ${progressFields}<div class="settings-group" id="progress-history"><h3>ИСТОРИЯ ПРОГРЕССА</h3><div class="section-sub">Загружаем…</div></div><div class="settings-group"><h3>ТВОЯ ОЦЕНКА</h3><div class="rating-picker">${Array.from({ length: 10 }, (_, i) => `<button data-action="rating" data-value="${i + 1}" class="${state.rating === i + 1 ? "selected" : ""}">${i + 1}</button>`).join("")}</div><div class="field" style="margin-top:8px"><label>Личная заметка (необязательно)</label><textarea id="rating-note" placeholder="Что понравилось или запомнилось">${esc(item.ratingNote || "")}</textarea></div><button class="btn btn-primary btn-small" data-action="save-rating" data-id="${esc(item.id)}">Сохранить оценку</button></div>
   <div class="form-actions"><button class="btn" data-action="add-to-collection" data-id="${esc(item.id)}">В коллекцию</button><button class="btn" data-action="edit-item" data-id="${esc(item.id)}">Изменить</button>${canRefetchCover(item) ? `<button class="btn" data-action="refetch-cover" data-id="${esc(item.id)}" ${state.refetchingCover ? "disabled" : ""}>${state.refetchingCover ? "Обновляем…" : "Обновить обложку"}</button>` : ""}<button class="btn btn-danger" data-action="delete-item" data-id="${esc(item.id)}">Удалить</button></div>`);
+  void loadDetailExtras(item);
+}
+
+// Догрузка карточки: франшизы записи и история значимых изменений прогресса.
+async function loadDetailExtras(item) {
+  try {
+    const memberships = (await api.franchisesOfItem(item.id)) || [];
+    const box = document.getElementById("franchise-membership");
+    if (box) {
+      box.innerHTML = `<h3>ФРАНШИЗЫ</h3>${memberships.length ? memberships.map((f) => `<div class="setting-row"><div>${esc(f.title)}<small>${f.partCount} частей</small></div><button class="btn btn-small" data-action="go-franchise" data-id="${esc(f.id)}">Открыть</button></div>`).join("") : `<div class="section-sub">Не входит ни в одну франшизу. Объединить можно в разделе «Коллекции».</div>`}`;
+    }
+  } catch {
+    // Франшизы — необязательный блок карточки; ошибка не мешает остальному.
+  }
+  try {
+    const history = (await api.getProgressHistory(item.id)) || [];
+    const box = document.getElementById("progress-history");
+    if (box) {
+      box.innerHTML = `<h3>ИСТОРИЯ ПРОГРЕССА</h3>${
+        history.length
+          ? history
+              .slice(0, 8)
+              .map((h) => {
+                const to = h.to
+                  ? Object.entries(h.to)
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .join(", ")
+                  : "";
+                const when = new Date(h.changedAt).toLocaleString("ru-RU", {
+                  day: "numeric",
+                  month: "short",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                });
+                return `<div class="setting-row"><div>${esc(to || "изменение")}</div><small>${esc(when)}</small></div>`;
+              })
+              .join("")
+          : `<div class="section-sub">Пока изменений не было — они появятся при сохранении прогресса.</div>`
+      }`;
+    }
+  } catch {
+    // История прогресса — необязательный блок.
+  }
 }
 function openAdvent(calendar = state.seasonal) {
   const cal = calendar;
@@ -1300,6 +1956,14 @@ async function handleClick(e) {
       await render();
     } else if (action === "go-events") {
       state.page = "events";
+      await render();
+    } else if (action === "go-stats") {
+      state.page = "stats";
+      await render();
+    } else if (action === "go-franchise") {
+      state.collectionPage = null;
+      state.franchisePage = button.dataset.id;
+      state.page = "franchise";
       await render();
     } else if (action === "go-completed") {
       state.page = "library";
@@ -1447,6 +2111,336 @@ async function handleClick(e) {
       await api.startItem(item.id, extra);
       await afterItemChange();
       notify("Перемещено в «Продолжить»");
+    } else if (action === "continue-item" && item) {
+      const extra = {};
+      if (["series", "anime"].includes(item.type))
+        extra.progress = item.progress || { season: 1, episode: 1 };
+      if (item.type === "manga")
+        extra.progress = item.progress || { chapter: 0 };
+      if (item.type === "book")
+        extra.progress = item.progress || { page: 0, percent: 0 };
+      await api.startItem(item.id, extra);
+      await afterItemChange();
+      notify("Продолжаем");
+    } else if (action === "drop-item" && item) {
+      await api.setStatus(item.id, "dropped");
+      await afterItemChange();
+      notify("Помечено как брошенное — всегда можно вернуть в полке");
+    } else if (action === "retry-continue") {
+      await render();
+    } else if (action === "go-collections") {
+      state.page = "collections";
+      state.franchisePage = null;
+      await render();
+    } else if (action === "plan-type") {
+      const value = button.dataset.value;
+      const list = state.planDraft.types;
+      const index = list.indexOf(value);
+      if (index >= 0) list.splice(index, 1);
+      else list.push(value);
+      await renderPlan();
+    } else if (action === "plan-generate") {
+      progressAutoSave.flush();
+      state.planDraft.timeMinutes = Math.max(
+        15,
+        Number(document.getElementById("plan-time")?.value || 120),
+      );
+      state.planDraft.date =
+        document.getElementById("plan-date")?.value ||
+        new Date().toISOString().slice(0, 10);
+      state.planDraft.mood =
+        document.getElementById("plan-mood")?.value || "any";
+      state.planDraft.count = Number(
+        document.getElementById("plan-count")?.value || 3,
+      );
+      state.planLoading = true;
+      const btn = document.getElementById("plan-generate-btn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Собираем…";
+      }
+      try {
+        const mood =
+          state.planDraft.mood === "any" ? null : state.planDraft.mood;
+        state.planSuggestions = await api.generatePlan({
+          time_minutes: state.planDraft.timeMinutes,
+          date: state.planDraft.date,
+          mood,
+          types: state.planDraft.types,
+          count: state.planDraft.count,
+        });
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось собрать план"));
+      }
+      state.planLoading = false;
+      renderPlanSuggestions();
+    } else if (action === "plan-save") {
+      if (!state.planSuggestions.length) return;
+      const entries = state.planSuggestions.map((s, index) => ({
+        item_id: s.item.id,
+        status: "planned",
+        position: index,
+        actual_minutes: null,
+      }));
+      const mood = state.planDraft.mood === "any" ? null : state.planDraft.mood;
+      try {
+        await api.savePlan(
+          `План на ${state.planDraft.date}`,
+          state.planDraft.date,
+          {
+            time_minutes: state.planDraft.timeMinutes,
+            date: state.planDraft.date,
+            mood,
+            types: state.planDraft.types,
+            count: state.planDraft.count,
+          },
+          entries,
+        );
+        state.planSuggestions = [];
+        await renderSavedPlans();
+        renderPlanSuggestions();
+        notify("План сохранён");
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось сохранить план"));
+      }
+    } else if (action === "plan-delete") {
+      const ok = await confirmDialog("Удалить этот план?", "Удалить");
+      if (!ok) return;
+      await api.deletePlan(id);
+      await renderSavedPlans();
+      notify("План удалён");
+    } else if (action === "plan-entry-done" || action === "plan-entry-skip") {
+      const plan = (state.savedPlans || []).find((p) => p.id === id);
+      if (!plan) return;
+      const index = Number(button.dataset.index);
+      const entries = plan.entries.map((entry) => ({ ...entry }));
+      if (action === "plan-entry-done") {
+        entries[index].status =
+          entries[index].status === "done" ? "planned" : "done";
+        // Фактическое время: пользовательская оценка или runtime, если известны.
+        const item = getItem(entries[index].item_id);
+        const minutes =
+          item?.estimatedMinutes ||
+          (["movie", "video", "game", "series", "anime"].includes(item?.type)
+            ? item?.runtime
+            : null);
+        entries[index].actual_minutes =
+          entries[index].status === "done" && minutes ? minutes : null;
+      } else {
+        entries[index].status =
+          entries[index].status === "skipped" ? "planned" : "skipped";
+      }
+      try {
+        await api.updatePlan(id, entries);
+        plan.entries = entries;
+        await renderSavedPlans();
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось обновить план"));
+      }
+    } else if (action === "plan-entry-up" || action === "plan-entry-down") {
+      const plan = (state.savedPlans || []).find((p) => p.id === id);
+      if (!plan) return;
+      const index = Number(button.dataset.index);
+      const swap = action === "plan-entry-up" ? index - 1 : index + 1;
+      if (swap < 0 || swap >= plan.entries.length) return;
+      const entries = plan.entries.map((entry) => ({ ...entry }));
+      const position = entries[index].position;
+      entries[index].position = entries[swap].position;
+      entries[swap].position = position;
+      const reordered = entries.sort((a, b) => a.position - b.position);
+      try {
+        await api.updatePlan(id, reordered);
+        plan.entries = reordered;
+        await renderSavedPlans();
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось изменить порядок"));
+      }
+    } else if (action === "smart-create") {
+      openSmartCollectionModal();
+    } else if (action === "smart-open" && state.smartCollections?.length) {
+      const smart = state.smartCollections.find((c) => c.id === id);
+      if (!smart) return;
+      try {
+        const items = await api.getSmartCollectionItems(id);
+        openSmartCollectionItems(smart, items);
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось открыть подборку"));
+      }
+    } else if (action === "smart-delete") {
+      const ok = await confirmDialog("Удалить умную коллекцию?", "Удалить");
+      if (!ok) return;
+      await api.deleteSmartCollection(id);
+      await renderCollections();
+      notify("Умная коллекция удалена");
+    } else if (action === "franchise-create") {
+      openFranchiseModal();
+    } else if (action === "franchise-toggle-order") {
+      const card = state.franchiseDetail;
+      if (!card) return;
+      await api.updateFranchise(id, {
+        title: card.franchise.title,
+        description: card.franchise.description,
+        cover: card.franchise.cover,
+        orderMode:
+          card.franchise.orderMode === "official" ? "custom" : "official",
+      });
+      await renderFranchisePage();
+    } else if (action === "franchise-add-existing") {
+      openFranchiseAddModal(id);
+    } else if (action === "franchise-delete") {
+      const ok = await confirmDialog(
+        "Удалить франшизу? Сами произведения останутся в библиотеке.",
+        "Удалить",
+      );
+      if (!ok) return;
+      await api.deleteFranchise(id);
+      state.page = "collections";
+      state.franchisePage = null;
+      await renderCollections();
+      notify("Франшиза удалена");
+    } else if (
+      action === "franchise-part-up" ||
+      action === "franchise-part-down"
+    ) {
+      const card = state.franchiseDetail;
+      if (!card) return;
+      const index = Number(button.dataset.index);
+      const swap = action === "franchise-part-up" ? index - 1 : index + 1;
+      if (swap < 0 || swap >= card.items.length) return;
+      const ids = card.items.map((x) => x.id);
+      const tmp = ids[index];
+      ids[index] = ids[swap];
+      ids[swap] = tmp;
+      await api.reorderFranchise(id, ids);
+      await renderFranchisePage();
+    } else if (action === "franchise-part-remove") {
+      const itemId = button.dataset.item;
+      await api.removeItemFromFranchise(id, itemId);
+      await renderFranchisePage();
+      notify("Произведение убрано из франшизы (из библиотеки не удалено)");
+    } else if (action === "franchise-add-pick") {
+      const franchiseId = button.dataset.id;
+      const itemId = button.dataset.item;
+      await api.addItemToFranchise(franchiseId, itemId, null);
+      closeModal();
+      await renderFranchisePage();
+      notify("Добавлено во франшизу");
+    } else if (action === "franchise-save") {
+      const title = document.getElementById("franchise-title")?.value || "";
+      const description =
+        document.getElementById("franchise-description")?.value || "";
+      const orderMode =
+        document.getElementById("franchise-order")?.value || "custom";
+      if (!title.trim()) {
+        notify("Название обязательно");
+        return;
+      }
+      try {
+        await api.createFranchise({
+          title: title.trim(),
+          description: description.trim() || null,
+          orderMode,
+        });
+        closeModal();
+        await renderCollections();
+        notify("Франшиза создана");
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось создать франшизу"));
+      }
+    } else if (action === "smart-save") {
+      const name = document.getElementById("smart-name")?.value || "";
+      if (!name.trim()) {
+        notify("Название обязательно");
+        return;
+      }
+      const rules = {
+        tags: splitChips("smart-tags"),
+        genres: splitChips("smart-genres"),
+        types: state.smartDraft.types,
+        statuses: state.smartDraft.statuses,
+      };
+      const minRating = Number(
+        document.getElementById("smart-rating")?.value || 0,
+      );
+      if (minRating >= 1) rules.minRating = minRating;
+      const unwatched = document.getElementById("smart-unwatched")?.checked;
+      if (unwatched) rules.unwatched = true;
+      const staleDays = Number(
+        document.getElementById("smart-stale")?.value || 0,
+      );
+      if (staleDays > 0) rules.staleDays = staleDays;
+      const minPercent = Number(
+        document.getElementById("smart-min-percent")?.value || "",
+      );
+      if (
+        !Number.isNaN(minPercent) &&
+        document.getElementById("smart-min-percent")?.value !== ""
+      )
+        rules.minPercent = Math.max(0, Math.min(100, minPercent));
+      const maxPercent = Number(
+        document.getElementById("smart-max-percent")?.value || "",
+      );
+      if (
+        !Number.isNaN(maxPercent) &&
+        document.getElementById("smart-max-percent")?.value !== ""
+      )
+        rules.maxPercent = Math.max(0, Math.min(100, maxPercent));
+      try {
+        await api.createSmartCollection({
+          name: name.trim(),
+          description: null,
+          rules,
+        });
+        closeModal();
+        await renderCollections();
+        notify("Умная коллекция создана");
+      } catch (err) {
+        notify(errorMessage(err, "Не удалось создать коллекцию"));
+      }
+    } else if (
+      action === "smart-draft-type" ||
+      action === "smart-draft-status"
+    ) {
+      const value = button.dataset.value;
+      const key = action === "smart-draft-type" ? "types" : "statuses";
+      const list = state.smartDraft[key];
+      const index = list.indexOf(value);
+      if (index >= 0) list.splice(index, 1);
+      else list.push(value);
+      button.classList.toggle("active", list.includes(value));
+    } else if (action === "stats-period") {
+      state.statsPeriod = button.dataset.value;
+      await renderStats();
+    } else if (action === "feedback" && item) {
+      const kind = button.dataset.kind;
+      await api.setItemFeedback(item.id, kind);
+      const messages = {
+        liked: "Учтём: подобное — чаще",
+        disliked: "Учтём: подобное — реже",
+        want_later: "Вернёмся к этому позже",
+        hidden: "Скрыто из рекомендаций",
+        dislike_similar: "Жанры добавлены в нежелательные",
+      };
+      notify(messages[kind] || "Учтено");
+      closeModal();
+      await refresh();
+      await render();
+    } else if (action === "unhide-item" && item) {
+      await api.unhideItem(item.id);
+      await refresh();
+      renderProfile();
+      notify("Вернули в рекомендации");
+    } else if (action === "est-minutes-save" && item) {
+      const minutes = Number(
+        document.getElementById("est-minutes")?.value || 0,
+      );
+      await api.updateItem(item.id, {
+        estimatedMinutes: minutes > 0 ? minutes : null,
+      });
+      notify("Оценка длительности сохранена");
+    } else if (action === "pref-type") {
+      state.prefTypeScope = button.dataset.value;
+      renderProfile();
     } else if (action === "complete-item" && item) {
       await api.completeItem(item.id);
       await refresh();
@@ -1639,13 +2633,46 @@ async function handleClick(e) {
       notify("Резервная копия подготовлена");
     } else if (action === "import") {
       document.getElementById("backup-file")?.click();
+    } else if (action === "dislike-genre-toggle") {
+      const genre = button.dataset.value;
+      const prefsPayload = {};
+      if ((state.prefTypeScope || "all") === "all") {
+        const list = [...(state.preferences.dislikedGenres || [])];
+        const index = list.findIndex((g) => g === genre);
+        if (index >= 0) list.splice(index, 1);
+        else list.push(genre);
+        prefsPayload.dislikedGenres = list;
+      } else {
+        const typeGenres = { ...(state.preferences.typeGenres || {}) };
+        const scopePrefs = { ...(typeGenres[state.prefTypeScope] || {}) };
+        const list = [...(scopePrefs.disliked || [])];
+        const index = list.findIndex((g) => g === genre);
+        if (index >= 0) list.splice(index, 1);
+        else list.push(genre);
+        scopePrefs.disliked = list;
+        typeGenres[state.prefTypeScope] = scopePrefs;
+        prefsPayload.typeGenres = typeGenres;
+      }
+      const updated = await api.updatePreferences(prefsPayload);
+      state.preferences = updated;
+      renderProfile();
     } else if (action === "genre-toggle") {
       const g = button.dataset.value;
-      const list = new Set(state.preferences.favoriteGenres || []);
-      list.has(g) ? list.delete(g) : list.add(g);
-      state.preferences = await api.updatePreferences({
-        favoriteGenres: [...list],
-      });
+      let payload;
+      if ((state.prefTypeScope || "all") === "all") {
+        const list = new Set(state.preferences.favoriteGenres || []);
+        list.has(g) ? list.delete(g) : list.add(g);
+        payload = { favoriteGenres: [...list] };
+      } else {
+        const typeGenres = { ...(state.preferences.typeGenres || {}) };
+        const scopePrefs = { ...(typeGenres[state.prefTypeScope] || {}) };
+        const list = new Set(scopePrefs.liked || []);
+        list.has(g) ? list.delete(g) : list.add(g);
+        scopePrefs.liked = [...list];
+        typeGenres[state.prefTypeScope] = scopePrefs;
+        payload = { typeGenres };
+      }
+      state.preferences = await api.updatePreferences(payload);
       renderProfile();
       notify("Предпочтения обновлены");
     } else if (
@@ -2020,6 +3047,20 @@ async function handleInput(e) {
   }
 }
 async function handleChange(e) {
+  // Веса факторов рекомендаций (Этап C): селекты «Ниже/Обычный/Выше».
+  const weightSelect = e.target.closest?.("[data-weight]");
+  if (weightSelect) {
+    const key = weightSelect.dataset.weight;
+    const weights = {
+      ...(state.preferences.recommendationWeights || {}),
+      [key]: Number(weightSelect.value),
+    };
+    state.preferences = await api.updatePreferences({
+      recommendationWeights: weights,
+    });
+    notify("Веса обновлены");
+    return;
+  }
   if (e.target.id === "sort-select") {
     state.sort = e.target.value;
     updateLibraryResults();
@@ -2100,47 +3141,91 @@ const progressAutoSave = {
   timer: null,
   saved: null,
   inputIds:
-    "#progress-season,#progress-episode,#progress-chapter,#progress-page,#progress-percent",
+    "#progress-season,#progress-episode,#progress-chapter,#progress-volume,#progress-page,#progress-percent,#progress-episodes-watched,#progress-watched,#progress-watched-at,#progress-replays,#progress-season-completed,#progress-play-status,#progress-started-at,#progress-completed-at,#progress-hours,#progress-note",
   collect() {
     const item = state.selectedItem;
     if (!item) return null;
     const progress = { ...(item.progress || {}) };
+    const num = (id, fallback) =>
+      Number(document.getElementById(id)?.value || "") || fallback;
+    const dateVal = (id) => {
+      const raw = document.getElementById(id)?.value || "";
+      return raw.length >= 10 ? `${raw}T12:00:00Z` : null;
+    };
     if (["series", "anime"].includes(item.type)) {
       progress.season = Math.max(
         1,
-        Number(document.getElementById("progress-season")?.value || 0) ||
-          progress.season ||
-          1,
+        num("progress-season", progress.season || 1),
       );
       progress.episode = Math.max(
         1,
-        Number(document.getElementById("progress-episode")?.value || 0) ||
-          progress.episode ||
-          1,
+        num("progress-episode", progress.episode || 1),
       );
+      if (item.type === "series") {
+        const watched = document.getElementById("progress-episodes-watched");
+        progress.episodesWatched = Math.max(
+          0,
+          Number(watched?.value || "") || 0,
+        );
+      }
+      if (item.type === "anime") {
+        progress.seasonCompleted = Boolean(
+          document.getElementById("progress-season-completed")?.checked,
+        );
+      }
     } else if (item.type === "manga") {
       progress.chapter = Math.max(
         0,
-        Number(document.getElementById("progress-chapter")?.value || 0) ||
-          progress.chapter ||
-          0,
+        num("progress-chapter", progress.chapter || 0),
       );
+      const volume = document.getElementById("progress-volume")?.value || "";
+      progress.volume = volume === "" ? null : Math.max(0, Number(volume));
     } else if (item.type === "book") {
-      progress.page = Math.max(
-        0,
-        Number(document.getElementById("progress-page")?.value || 0) ||
-          progress.page ||
-          0,
-      );
+      progress.page = Math.max(0, num("progress-page", progress.page || 0));
       progress.percent = Math.min(
         100,
-        Math.max(
-          0,
-          Number(document.getElementById("progress-percent")?.value || 0) ||
-            progress.percent ||
-            0,
-        ),
+        Math.max(0, num("progress-percent", progress.percent || 0)),
       );
+    } else if (item.type === "movie") {
+      const watchedEl = document.getElementById("progress-watched");
+      const watched = Boolean(watchedEl?.checked);
+      progress.watched = watched;
+      const at = dateVal("progress-watched-at");
+      if (watched) {
+        if (at) progress.watchedAt = at;
+        else delete progress.watchedAt;
+        progress.replays = Math.max(
+          0,
+          num("progress-replays", progress.replays || 0),
+        );
+      } else {
+        // Непросмотренный фильм не может хранить дату просмотра.
+        delete progress.watchedAt;
+        progress.replays = 0;
+      }
+    } else if (item.type === "video") {
+      progress.watched = Boolean(
+        document.getElementById("progress-watched")?.checked,
+      );
+      const at = dateVal("progress-watched-at");
+      if (at) progress.watchedAt = at;
+      else delete progress.watchedAt;
+      const note = document.getElementById("progress-note")?.value;
+      progress.note = note && note.trim() ? note.trim() : null;
+    } else if (item.type === "game") {
+      const status = document.getElementById("progress-play-status")?.value;
+      if (status) progress.playStatus = status;
+      const started = dateVal("progress-started-at");
+      if (started) progress.startedAt = started;
+      else delete progress.startedAt;
+      const completed = dateVal("progress-completed-at");
+      if (completed) progress.completedAt = completed;
+      else delete progress.completedAt;
+      const hoursRaw = document.getElementById("progress-hours")?.value || "";
+      progress.hoursPlayed =
+        hoursRaw === "" ? null : Math.max(0, Number(hoursRaw));
+      const note = document.getElementById("progress-note")?.value;
+      progress.note = note && note.trim() ? note.trim() : null;
     } else {
       return null;
     }

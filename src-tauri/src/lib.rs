@@ -52,6 +52,21 @@ fn get_bootstrap(state: State<AppState>) -> Result<Bootstrap> {
     repo(&state)?.bootstrap()
 }
 
+/// Раздел «Продолжить» (Этап B).
+#[tauri::command]
+fn get_continue_items(state: State<AppState>) -> Result<Vec<myshelf_core::dto::ContinueEntry>> {
+    repo(&state)?.continue_items()
+}
+
+/// История значимых изменений прогресса записи (Этап A).
+#[tauri::command]
+fn get_progress_history(
+    state: State<AppState>,
+    id: String,
+) -> Result<Vec<myshelf_core::dto::ProgressChange>> {
+    repo(&state)?.progress_history(&id)
+}
+
 #[tauri::command]
 fn list_items(state: State<AppState>, filters: Option<ItemFilters>) -> Result<Vec<MediaItem>> {
     repo(&state)?.list_items(&filters.unwrap_or_default())
@@ -185,6 +200,190 @@ fn update_progress(
     progress: serde_json::Value,
 ) -> Result<MediaItem> {
     repo(&state)?.update_progress(&id, progress)
+}
+
+/// Обратная связь рекомендациям (Этап C): liked | disliked | want_later |
+/// hidden | dislike_similar.
+#[tauri::command]
+fn set_item_feedback(state: State<AppState>, id: String, feedback: String) -> Result<MediaItem> {
+    repo(&state)?.set_item_feedback(&id, &feedback)
+}
+
+/// Записи, скрытые из рекомендаций («не показывать повторно»).
+#[tauri::command]
+fn get_hidden_items(state: State<AppState>) -> Result<Vec<String>> {
+    repo(&state)?.hidden_item_ids()
+}
+
+/// Вернуть скрытую запись в рекомендации.
+#[tauri::command]
+fn unhide_item(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.unhide_item(&id)?;
+    Ok(true)
+}
+
+// ---- Умные коллекции (Этап G) ----
+
+#[tauri::command]
+fn list_smart_collections(
+    state: State<AppState>,
+) -> Result<Vec<myshelf_core::dto::SmartCollection>> {
+    repo(&state)?.list_smart_collections()
+}
+
+#[tauri::command]
+fn get_smart_collection_items(state: State<AppState>, id: String) -> Result<Vec<MediaItem>> {
+    repo(&state)?.get_smart_collection_items(&id)
+}
+
+#[tauri::command]
+fn create_smart_collection(
+    state: State<AppState>,
+    payload: myshelf_core::dto::SmartCollectionInput,
+) -> Result<myshelf_core::dto::SmartCollection> {
+    repo(&state)?.create_smart_collection(&payload)
+}
+
+#[tauri::command]
+fn update_smart_collection(
+    state: State<AppState>,
+    id: String,
+    payload: myshelf_core::dto::SmartCollectionInput,
+) -> Result<()> {
+    repo(&state)?.update_smart_collection(&id, &payload)
+}
+
+#[tauri::command]
+fn delete_smart_collection(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.delete_smart_collection(&id)
+}
+
+// ---- Статистика (Этап F) ----
+
+#[tauri::command]
+fn get_stats_detailed(
+    state: State<AppState>,
+    period: String,
+) -> Result<myshelf_core::dto::StatsDetailed> {
+    repo(&state)?.stats_detailed(&period)
+}
+
+// ---- Франшизы (Этап E) ----
+
+#[tauri::command]
+fn list_franchises(state: State<AppState>) -> Result<Vec<myshelf_core::dto::Franchise>> {
+    repo(&state)?.list_franchises()
+}
+
+#[tauri::command]
+fn get_franchise(
+    state: State<AppState>,
+    id: String,
+) -> Result<myshelf_core::dto::FranchiseWithItems> {
+    repo(&state)?.get_franchise(&id)
+}
+
+#[tauri::command]
+fn create_franchise(
+    state: State<AppState>,
+    payload: myshelf_core::dto::FranchiseInput,
+) -> Result<myshelf_core::dto::Franchise> {
+    repo(&state)?.create_franchise(&payload)
+}
+
+#[tauri::command]
+fn update_franchise(
+    state: State<AppState>,
+    id: String,
+    payload: myshelf_core::dto::FranchiseInput,
+) -> Result<()> {
+    repo(&state)?.update_franchise(&id, &payload)
+}
+
+#[tauri::command]
+fn delete_franchise(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.delete_franchise(&id)
+}
+
+#[tauri::command]
+fn add_item_to_franchise(
+    state: State<AppState>,
+    franchise_id: String,
+    item_id: String,
+    official_position: Option<i64>,
+) -> Result<()> {
+    repo(&state)?.add_item_to_franchise(&franchise_id, &item_id, official_position)
+}
+
+#[tauri::command]
+fn remove_item_from_franchise(
+    state: State<AppState>,
+    franchise_id: String,
+    item_id: String,
+) -> Result<()> {
+    repo(&state)?.remove_item_from_franchise(&franchise_id, &item_id)
+}
+
+#[tauri::command]
+fn reorder_franchise(
+    state: State<AppState>,
+    franchise_id: String,
+    item_ids: Vec<String>,
+) -> Result<()> {
+    repo(&state)?.reorder_franchise(&franchise_id, &item_ids)
+}
+
+#[tauri::command]
+fn franchises_of_item(
+    state: State<AppState>,
+    id: String,
+) -> Result<Vec<myshelf_core::dto::Franchise>> {
+    repo(&state)?.franchises_of_item(&id)
+}
+
+// ---- Планировщик досуга (Этап D) ----
+
+#[tauri::command]
+fn generate_plan(
+    state: State<AppState>,
+    input: myshelf_core::dto::PlanGenerateInput,
+) -> Result<Vec<myshelf_core::dto::PlanSuggestion>> {
+    repo(&state)?.generate_plan(&input)
+}
+
+#[tauri::command]
+fn save_plan(
+    state: State<AppState>,
+    title: String,
+    plan_date: String,
+    input: myshelf_core::dto::PlanGenerateInput,
+    entries: Vec<myshelf_core::dto::PlanEntry>,
+) -> Result<myshelf_core::dto::Plan> {
+    repo(&state)?.save_plan(&title, &plan_date, &input, &entries)
+}
+
+#[tauri::command]
+fn list_plans(state: State<AppState>) -> Result<Vec<myshelf_core::dto::Plan>> {
+    repo(&state)?.list_plans()
+}
+
+#[tauri::command]
+fn get_plan(state: State<AppState>, id: String) -> Result<myshelf_core::dto::Plan> {
+    repo(&state)?.get_plan(&id)
+}
+
+#[tauri::command]
+fn update_plan(
+    state: State<AppState>,
+    id: String,
+    entries: Vec<myshelf_core::dto::PlanEntry>,
+) -> Result<myshelf_core::dto::Plan> {
+    repo(&state)?.update_plan(&id, &entries)
+}
+
+#[tauri::command]
+fn delete_plan(state: State<AppState>, id: String) -> Result<bool> {
+    repo(&state)?.delete_plan(&id)
 }
 
 /// Ручная запись действия остаётся для совместимости (показы, refresh);
@@ -772,6 +971,32 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
+            get_continue_items,
+            get_progress_history,
+            set_item_feedback,
+            get_hidden_items,
+            unhide_item,
+            list_smart_collections,
+            get_smart_collection_items,
+            create_smart_collection,
+            update_smart_collection,
+            delete_smart_collection,
+            get_stats_detailed,
+            list_franchises,
+            get_franchise,
+            create_franchise,
+            update_franchise,
+            delete_franchise,
+            add_item_to_franchise,
+            remove_item_from_franchise,
+            reorder_franchise,
+            franchises_of_item,
+            generate_plan,
+            save_plan,
+            list_plans,
+            get_plan,
+            update_plan,
+            delete_plan,
             list_items,
             create_item,
             update_item,

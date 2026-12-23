@@ -57,6 +57,46 @@ fn all_tauri_command_bodies_run_against_core() {
     let snoozed = repo.snooze_item(&created.id, None).unwrap();
     assert_eq!(snoozed.status, "deferred");
 
+    // get_continue_items / get_progress_history (Этапы A и B).
+    let series = repo
+        .create_item(&ItemPayload {
+            title: Some("Сериал контракта".into()),
+            item_type: Some("series".into()),
+            status: Some("in_progress".into()),
+            priority: Some(2),
+            total_episodes: Some(Some(10)),
+            ..Default::default()
+        })
+        .unwrap();
+    repo.update_progress(
+        &series.id,
+        json!({"season": 1, "episode": 3, "episodesWatched": 3}),
+    )
+    .unwrap();
+    let continue_entries = repo.continue_items().unwrap();
+    assert_eq!(
+        continue_entries.len(),
+        1,
+        "незавершённый сериал в «Продолжить»"
+    );
+    let entry_value = serde_json::to_value(&continue_entries[0]).unwrap();
+    assert!(entry_value.get("item").is_some());
+    assert!(entry_value.get("progressSummary").is_some());
+    assert!(entry_value.get("lastInteractionAt").is_some());
+    assert_eq!(entry_value["progressPercent"], json!(30));
+    // Прогресс сериализуется в camelCase для UI (Этап A).
+    let progress_value = serde_json::to_value(&continue_entries[0].item.progress).unwrap();
+    assert!(
+        progress_value.get("episodesWatched").is_some(),
+        "camelCase полей прогресса"
+    );
+    let history = repo.progress_history(&series.id).unwrap();
+    assert!(!history.is_empty(), "история прогресса записывается");
+    assert!(serde_json::to_value(&history[0])
+        .unwrap()
+        .get("changedAt")
+        .is_some());
+
     // update_progress: у фильма нет прогресса — берём книгу (валидация типов).
     let book = repo
         .create_item(&ItemPayload {
@@ -106,6 +146,86 @@ fn all_tauri_command_bodies_run_against_core() {
         repo.delete_user_event(&event_id).unwrap(),
         "удаление возвращает true"
     );
+
+    // generate_plan / save_plan / list_plans / update_plan / delete_plan (Этап D):
+    // payload в формате frontend api.js (camelCase PlanEntry).
+    let plan_input: myshelf_core::dto::PlanGenerateInput = serde_json::from_value(json!({
+        "timeMinutes": 120, "date": "2026-12-25",
+        "mood": null, "types": ["movie"], "count": 3
+    }))
+    .expect("PlanGenerateInput разбирается из camelCase JSON");
+    let suggestions = repo.generate_plan(&plan_input).unwrap();
+    let _ = suggestions;
+    let plan_entry: myshelf_core::dto::PlanEntry = serde_json::from_value(json!({
+        "itemId": created.id, "status": "planned", "position": 0, "actualMinutes": null
+    }))
+    .expect("PlanEntry разбирается из camelCase JSON");
+    let plan = repo
+        .save_plan(
+            "Контракт",
+            "2026-12-25",
+            &plan_input,
+            std::slice::from_ref(&plan_entry),
+        )
+        .unwrap();
+    let listed_plans = repo.list_plans().unwrap();
+    assert_eq!(listed_plans.len(), 1);
+    let done_entries = vec![myshelf_core::dto::PlanEntry {
+        item_id: created.id.clone(),
+        status: "done".into(),
+        position: 0,
+        actual_minutes: Some(90),
+    }];
+    let updated_plan = repo.update_plan(&plan.id, &done_entries).unwrap();
+    assert_eq!(updated_plan.entries[0].status, "done");
+    assert!(repo.delete_plan(&plan.id).unwrap());
+
+    // set_item_feedback / get_hidden_items / unhide_item (Этап C).
+    repo.set_item_feedback(&created.id, "liked").unwrap();
+    assert!(repo.hidden_item_ids().unwrap().is_empty());
+    repo.set_item_feedback(&created.id, "hidden").unwrap();
+    assert!(repo.hidden_item_ids().unwrap().contains(&created.id));
+    repo.unhide_item(&created.id).unwrap();
+    assert!(repo.hidden_item_ids().unwrap().is_empty());
+
+    // Франшизы (Этап E).
+    let franchise = repo
+        .create_franchise(&myshelf_core::dto::FranchiseInput {
+            title: "Контракт-цикл".into(),
+            description: None,
+            cover: None,
+            order_mode: Some("custom".into()),
+        })
+        .unwrap();
+    repo.add_item_to_franchise(&franchise.id, &created.id, None)
+        .unwrap();
+    let card = repo.get_franchise(&franchise.id).unwrap();
+    assert_eq!(card.items.len(), 1);
+    repo.reorder_franchise(&franchise.id, std::slice::from_ref(&created.id))
+        .unwrap();
+    assert!(!repo.franchises_of_item(&created.id).unwrap().is_empty());
+    repo.remove_item_from_franchise(&franchise.id, &created.id)
+        .unwrap();
+    assert!(repo.delete_franchise(&franchise.id).unwrap());
+
+    // Умные коллекции (Этап G): правила из camelCase JSON.
+    let smart = repo
+        .create_smart_collection(
+            &serde_json::from_value::<myshelf_core::dto::SmartCollectionInput>(json!({
+                "name": "Контракт-умная",
+                "description": null,
+                "rules": { "statuses": ["want"], "unwatched": true }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let _ = repo.get_smart_collection_items(&smart.id).unwrap();
+    assert!(!repo.list_smart_collections().unwrap().is_empty());
+    assert!(repo.delete_smart_collection(&smart.id).unwrap());
+
+    // Статистика (Этап F): период из frontend-селекта.
+    let detailed = repo.stats_detailed("month").unwrap();
+    let _ = serde_json::to_value(&detailed).expect("StatsDetailed сериализуется в camelCase");
 
     // Статистика, настройки, backup.
     let _ = repo.stats().unwrap();

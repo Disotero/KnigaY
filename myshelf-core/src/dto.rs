@@ -2,7 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Тип-специфичный прогресс произведения (Этап A). Все поля необязательные:
+/// каждое медиа использует своё подмножество, одна модель не навязывается всем.
+///
+/// - movie/video: `watched`, `watchedAt`, `replays`, `note` (видео);
+/// - series: `season`, `episode`, `episodesWatched`;
+/// - anime: `season`, `episode`, `seasonCompleted`;
+/// - manga: `chapter`, `volume`;
+/// - book: `page`, `percent`;
+/// - game: `playStatus`, `startedAt`, `completedAt`, `hoursPlayed`, `note`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     /// Сезон для сериалов/аниме (1-based).
@@ -14,12 +23,334 @@ pub struct Progress {
     /// Глава для манги.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter: Option<i64>,
+    /// Том для манги.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<i64>,
     /// Страница для книг.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<i64>,
     /// Процент прочитанного (0–100).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<i64>,
+    /// Фильм/видео просмотрен.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<bool>,
+    /// Дата просмотра фильма/видео (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched_at: Option<String>,
+    /// Число повторных просмотров фильма (0 = просмотрен один раз).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replays: Option<i64>,
+    /// Просмотренные серии сериала (суммарно по всем сезонам).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episodes_watched: Option<i64>,
+    /// Текущий сезон аниме завершён.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_completed: Option<bool>,
+    /// Статус прохождения игры: not_started | playing | on_hold | completed |
+    /// abandoned | completed_100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_status: Option<String>,
+    /// Дата начала прохождения игры.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Дата завершения игры.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_completed_at: Option<String>,
+    /// Проведённые часы (приблизительные или указанные пользователем).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hours_played: Option<f64>,
+    /// Заметка пользователя о текущем прогрессе (игры, видео).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Ключи прогресса, допустимые для каждого типа медиа. Вне подмножества —
+/// ошибка валидации, чтобы чужие поля не мусорили карточку и статистику.
+pub const PROGRESS_KEYS_BY_TYPE: &[(&str, &[&str])] = &[
+    ("movie", &["watched", "watchedAt", "replays"]),
+    ("series", &["season", "episode", "episodesWatched"]),
+    ("anime", &["season", "episode", "seasonCompleted"]),
+    ("manga", &["chapter", "volume"]),
+    ("book", &["page", "percent"]),
+    ("video", &["watched", "watchedAt", "note"]),
+    (
+        "game",
+        &[
+            "playStatus",
+            "startedAt",
+            "completedAt",
+            "hoursPlayed",
+            "note",
+        ],
+    ),
+];
+
+pub fn allowed_progress_keys(item_type: &str) -> Option<&'static [&'static str]> {
+    PROGRESS_KEYS_BY_TYPE
+        .iter()
+        .find(|(t, _)| *t == item_type)
+        .map(|(_, keys)| *keys)
+}
+
+/// Статусы прохождения игры.
+pub const GAME_PLAY_STATUSES: [&str; 6] = [
+    "not_started",
+    "playing",
+    "on_hold",
+    "completed",
+    "abandoned",
+    "completed_100",
+];
+
+pub fn is_valid_play_status(value: &str) -> bool {
+    GAME_PLAY_STATUSES.contains(&value)
+}
+
+/// Значимое изменение прогресса для истории записи (Этап A).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<serde_json::Value>,
+    #[serde(default)]
+    pub to: Option<serde_json::Value>,
+    pub changed_at: String,
+}
+
+/// Правила умной коллекции (Этап G). Пустые правила = подходит всё.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SmartCollectionRules {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub statuses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_rating: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwatched: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_percent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_percent: Option<i64>,
+}
+
+/// Умная коллекция: сохранённый фильтр с автообновлением.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartCollection {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub rules: SmartCollectionRules,
+    pub position: i64,
+    pub item_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Создание/обновление умной коллекции из формы.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartCollectionInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub rules: SmartCollectionRules,
+}
+
+/// Жанровое распределение статистики (Этап F).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsGenreCount {
+    pub genre: String,
+    pub count: i64,
+}
+
+/// Точка месячного ряда: оценки и/или завершения (Этап F).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsMonthPoint {
+    pub month: String,
+    pub count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completions: Option<i64>,
+}
+
+/// Развёрнутая статистика за период (Этап F). Все показатели честные:
+/// время — только из известных данных, главы манги — аппроксимация по
+/// максимальной достигнутой главе.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsDetailed {
+    /// Метка периода: «12.2026», «Q4 2026», «2026», «Всё время».
+    pub period: String,
+    pub completed_by_type: std::collections::BTreeMap<String, i64>,
+    pub watched_movies: i64,
+    pub watched_videos: i64,
+    pub games_completed: i64,
+    pub books_finished: i64,
+    /// Прочитано глав манги (максимальная достигнутая, минус база до периода).
+    pub manga_chapters: i64,
+    pub genre_distribution: Vec<StatsGenreCount>,
+    pub rating_dynamics: Vec<StatsMonthPoint>,
+    /// Известные минуты по типам (movie/video/game), только если данные есть.
+    pub time_by_type: std::collections::BTreeMap<String, i64>,
+    pub total_completed: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_genre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub average_rating: Option<f64>,
+}
+
+/// Франшиза / серия / вселенная (Этап E). Связи ручные, исправляемые.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Franchise {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    /// custom | official — какой порядок показывать по умолчанию.
+    pub order_mode: String,
+    pub position: i64,
+    pub part_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Создание/обновление франшизы из формы.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FranchiseInput {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub order_mode: Option<String>,
+}
+
+/// Карточка франшизы с частями в выбранном порядке.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FranchiseWithItems {
+    pub franchise: Franchise,
+    pub items: Vec<MediaItem>,
+}
+
+/// Занятие в плане досуга (Этап D). Статус занятия (planned/done/skipped)
+/// независим от статуса произведения в библиотеке.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanEntry {
+    pub item_id: String,
+    /// planned | done | skipped
+    pub status: String,
+    pub position: i64,
+    /// Фактически потраченное время, если пользователь указал.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_minutes: Option<i64>,
+}
+
+/// Сохранённый план.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub id: String,
+    pub title: String,
+    /// Дата плана (YYYY-MM-DD).
+    pub plan_date: String,
+    pub time_minutes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mood: Option<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    pub entries: Vec<PlanEntry>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Параметры генерации плана.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanGenerateInput {
+    #[serde(default = "default_time_minutes")]
+    pub time_minutes: i64,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub mood: Option<String>,
+    /// Пусто = любые типы.
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default = "default_plan_count")]
+    pub count: i64,
+}
+
+fn default_plan_count() -> i64 {
+    3
+}
+
+impl Default for PlanGenerateInput {
+    fn default() -> Self {
+        PlanGenerateInput {
+            time_minutes: default_time_minutes(),
+            date: String::new(),
+            mood: None,
+            types: Vec::new(),
+            count: default_plan_count(),
+        }
+    }
+}
+
+/// Кандидат плана: произведение + длительность (или её отсутствие) и причина.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanSuggestion {
+    pub item: MediaItem,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_minutes: Option<i64>,
+    pub duration_known: bool,
+    pub reason: String,
+    pub score: f64,
+}
+
+/// Оценённый кандидат рекомендательного движка (для планировщика).
+#[derive(Debug, Clone)]
+pub struct ScoredCandidate {
+    pub item: MediaItem,
+    pub score: f64,
+    pub reason: Option<String>,
+}
+
+/// Запись раздела «Продолжить» (Этап B): произведение + честный процент,
+/// краткая сводка и дата последнего взаимодействия.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueEntry {
+    pub item: MediaItem,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_percent: Option<i64>,
+    pub progress_summary: String,
+    #[serde(default)]
+    pub last_interaction_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,11 +408,65 @@ pub struct MediaItem {
     pub completed_at: Option<String>,
     #[serde(default)]
     pub snoozed_until: Option<String>,
+    /// Дата последнего взаимодействия (прогресс, статус, оценка); миграция 5.
+    #[serde(default)]
+    pub last_interaction_at: Option<String>,
+    /// Пользовательская оценка длительности в минутах (миграция 6): учитывается
+    /// планировщиком для книг/манги/игр без фактической длительности.
+    #[serde(default)]
+    pub estimated_minutes: Option<i64>,
     /// Только в ответах get_recommendations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommendation_score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Жанровые предпочтения одного типа медиа (Этап C). Вкусы по типам
+/// раздельны: серьёзные книги и лёгкие комедии в кино не мешают друг другу.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeGenrePrefs {
+    #[serde(default)]
+    pub liked: Vec<String>,
+    #[serde(default)]
+    pub disliked: Vec<String>,
+}
+
+/// Множители веса факторов рекомендаций (Этап C). 1.0 — база;
+/// пользователь настраивает грубо (0.5 «ниже», 1.5 «выше»), clamp 0–2.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecommendationWeights {
+    #[serde(default = "default_weight")]
+    pub genre: f64,
+    #[serde(default = "default_weight")]
+    pub history: f64,
+    #[serde(default = "default_weight")]
+    pub time: f64,
+    #[serde(default = "default_weight")]
+    pub favorite_type: f64,
+    #[serde(default = "default_weight")]
+    pub priority: f64,
+    #[serde(default = "default_weight")]
+    pub mood: f64,
+}
+
+fn default_weight() -> f64 {
+    1.0
+}
+
+impl Default for RecommendationWeights {
+    fn default() -> Self {
+        RecommendationWeights {
+            genre: 1.0,
+            history: 1.0,
+            time: 1.0,
+            favorite_type: 1.0,
+            priority: 1.0,
+            mood: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +476,15 @@ pub struct Preferences {
     pub favorite_genres: Vec<String>,
     #[serde(default)]
     pub favorite_types: Vec<String>,
+    /// Нежелательные жанры (глобально); совпадение даёт штраф.
+    #[serde(default)]
+    pub disliked_genres: Vec<String>,
+    /// Предпочтения по типам медиа; перекрывают глобальные для своего типа.
+    #[serde(default)]
+    pub type_genres: std::collections::BTreeMap<String, TypeGenrePrefs>,
+    /// Множители веса факторов; None = базовые веса.
+    #[serde(default)]
+    pub recommendation_weights: Option<RecommendationWeights>,
     #[serde(default = "default_recommendation_intensity")]
     pub recommendation_intensity: String,
     #[serde(default = "default_true")]
@@ -125,6 +519,9 @@ impl Default for Preferences {
         Preferences {
             favorite_genres: Vec::new(),
             favorite_types: Vec::new(),
+            disliked_genres: Vec::new(),
+            type_genres: std::collections::BTreeMap::new(),
+            recommendation_weights: None,
             recommendation_intensity: default_recommendation_intensity(),
             use_time_of_day: true,
             seasonal_calendar: true,
@@ -230,6 +627,8 @@ pub struct ItemPayload {
     pub tags: Option<Vec<String>>,
     #[serde(default, with = "double_option")]
     pub snoozed_until: Option<Option<String>>,
+    #[serde(default, with = "double_option")]
+    pub estimated_minutes: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

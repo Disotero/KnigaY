@@ -206,6 +206,8 @@ const seedItems = [
 const seedPreferences = {
   favoriteGenres: ["Фантастика", "Фэнтези", "Детектив"],
   favoriteTypes: ["movie", "series", "manga", "book"],
+  dislikedGenres: [],
+  typeGenres: {},
   recommendationIntensity: "balanced",
   useTimeOfDay: true,
   seasonalCalendar: true,
@@ -461,6 +463,17 @@ function getDemoState() {
   initial.actions = Array.isArray(initial.actions) ? initial.actions : [];
   initial.collections = Array.isArray(initial.collections)
     ? initial.collections
+    : [];
+  // Этапы C–G (demo): планы, франшизы, умные коллекции.
+  initial.plans = Array.isArray(initial.plans) ? initial.plans : [];
+  initial.franchises = Array.isArray(initial.franchises)
+    ? initial.franchises
+    : [];
+  initial.franchiseItems = Array.isArray(initial.franchiseItems)
+    ? initial.franchiseItems
+    : [];
+  initial.smartCollections = Array.isArray(initial.smartCollections)
+    ? initial.smartCollections
     : [];
   // Мягко удалённые записи (undo) остаются в состоянии — их фильтруют
   // выдачи (bootstrap/listItems/getCollection); restoreItem снимает метку.
@@ -1551,13 +1564,55 @@ export const api = {
       return deepCopy(item);
     });
   },
+  // Раздел «Продолжить» (Этап B): незавершённое со сводкой и датами.
+  async getContinueItems() {
+    if (this.isTauri()) return await invoke("get_continue_items");
+    const s = getDemoState();
+    const live = s.items.filter((x) => !x.deletedAt);
+    const worthy = live.filter((item) => {
+      if (item.type === "game") {
+        if (["in_progress", "paused"].includes(item.status)) return true;
+        return ["playing", "on_hold"].includes(item.progress?.playStatus || "");
+      }
+      return ["in_progress", "paused"].includes(item.status);
+    });
+    const entries = worthy.map((item) => ({
+      item: deepCopy(item),
+      progressPercent: continuePercent(item),
+      progressSummary: continueSummary(item),
+      lastInteractionAt:
+        item.lastInteractionAt || item.updatedAt || item.addedAt,
+    }));
+    entries.sort((a, b) =>
+      (b.lastInteractionAt || "").localeCompare(a.lastInteractionAt || ""),
+    );
+    return entries;
+  },
+  async getProgressHistory(id) {
+    if (this.isTauri()) return await invoke("get_progress_history", { id });
+    const s = getDemoState();
+    return s.actions
+      .filter((a) => a.itemId === id && a.type === "progress_updated")
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((a) => ({
+        from: null,
+        to: a.value || null,
+        changedAt: a.createdAt,
+      }));
+  },
   async updateProgress(id, progress) {
     if (this.isTauri())
       return await invoke("update_progress", { id, progress });
     return updateDemo((s) => {
       const item = demoItem(s, id);
-      item.progress = { ...(item.progress || {}), ...progress };
+      const merged = { ...(item.progress || {}) };
+      for (const [key, value] of Object.entries(progress)) {
+        if (value === null || value === undefined) delete merged[key];
+        else merged[key] = value;
+      }
+      item.progress = merged;
       item.updatedAt = nowISO();
+      item.lastInteractionAt = nowISO();
       pushDemoAction(s, id, "progress_updated", progress);
       return deepCopy(item);
     });
@@ -2088,6 +2143,413 @@ export const api = {
     });
   },
 
+  // ---- Этап C: обратная связь рекомендациям ----
+  async setItemFeedback(id, feedback) {
+    if (this.isTauri())
+      return await invoke("set_item_feedback", { id, feedback });
+    return updateDemo((s) => {
+      const item = demoItem(s, id);
+      pushDemoAction(
+        s,
+        id,
+        feedback === "want_later" ? "want_later" : feedback,
+        null,
+      );
+      if (feedback === "dislike_similar") {
+        const prefs = { ...s.preferences };
+        const disliked = [...(prefs.dislikedGenres || [])];
+        for (const genre of item.genres || []) {
+          if (!disliked.some((g) => g.toLowerCase() === genre.toLowerCase()))
+            disliked.push(genre);
+        }
+        prefs.dislikedGenres = disliked;
+        s.preferences = prefs;
+      }
+      return deepCopy(item);
+    });
+  },
+  async unhideItem(id) {
+    if (this.isTauri()) return await invoke("unhide_item", { id });
+    return updateDemo((s) => {
+      s.actions = s.actions.filter(
+        (a) => !(a.itemId === id && a.type === "hidden"),
+      );
+      return null;
+    });
+  },
+  async getHiddenItems() {
+    if (this.isTauri()) return await invoke("get_hidden_items");
+    const s = getDemoState();
+    return s.actions.filter((a) => a.type === "hidden").map((a) => a.itemId);
+  },
+  async updateWeights(payload) {
+    return this.updatePreferences({ recommendationWeights: payload });
+  },
+
+  // ---- Этап D: планировщик ----
+  async generatePlan(input) {
+    if (this.isTauri())
+      return await invoke("generate_plan", {
+        input: {
+          timeMinutes: input.timeMinutes ?? input.time_minutes ?? 120,
+          date: input.date || "",
+          mood: input.mood || null,
+          types: input.types || [],
+          count: input.count ?? 3,
+        },
+      });
+    // Demo: простой подбор по времени с уважением бюджета.
+    const s = getDemoState();
+    const live = s.items.filter((x) => !x.deletedAt);
+    const wanted = input.types && input.types.length ? input.types : null;
+    const minutes = (item) => {
+      if (item.estimatedMinutes > 0) return item.estimatedMinutes;
+      if (["movie", "video", "game", "series", "anime"].includes(item.type))
+        return item.runtime > 0 ? item.runtime : null;
+      return null;
+    };
+    let used = 0;
+    let unknown = 0;
+    const out = [];
+    for (const item of live) {
+      if (out.length >= (input.count || 3)) break;
+      if (wanted && !wanted.includes(item.type)) continue;
+      const started = ["in_progress", "paused"].includes(item.status);
+      if (!started && !["want", "deferred"].includes(item.status)) continue;
+      const dur = minutes(item);
+      if (dur != null) {
+        if (used + dur > input.time_minutes) continue;
+        used += dur;
+      } else if (unknown >= 1 || used >= input.time_minutes) {
+        continue;
+      } else {
+        unknown += 1;
+      }
+      out.push({
+        item: deepCopy(item),
+        estimatedMinutes: dur,
+        durationKnown: dur != null,
+        reason: started
+          ? "Продолжение начатого"
+          : "Подходит под твои предпочтения",
+        score: started ? 25 : 10,
+      });
+    }
+    return out;
+  },
+  async savePlan(title, planDate, input, entries) {
+    if (this.isTauri())
+      return await invoke("save_plan", {
+        title,
+        planDate,
+        input: {
+          timeMinutes: input.timeMinutes ?? input.time_minutes ?? 120,
+          date: input.date || "",
+          mood: input.mood || null,
+          types: input.types || [],
+          count: input.count ?? 3,
+        },
+        entries: (entries || []).map((entry) => ({
+          itemId: entry.itemId ?? entry.item_id,
+          status: entry.status,
+          position: entry.position,
+          actualMinutes: entry.actualMinutes ?? entry.actual_minutes ?? null,
+        })),
+      });
+    const plan = {
+      id: uid("plan"),
+      title,
+      planDate,
+      timeMinutes: input.time_minutes,
+      mood: input.mood || null,
+      types: input.types || [],
+      entries: deepCopy(entries),
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    };
+    return updateDemo((s) => {
+      s.plans.push(plan);
+      return deepCopy(plan);
+    });
+  },
+  async listPlans() {
+    if (this.isTauri()) return await invoke("list_plans");
+    return deepCopy(getDemoState().plans);
+  },
+  async getPlan(id) {
+    if (this.isTauri()) return await invoke("get_plan", { id });
+    return deepCopy(getDemoState().plans.find((p) => p.id === id) || null);
+  },
+  async updatePlan(id, entries) {
+    if (this.isTauri())
+      return await invoke("update_plan", {
+        id,
+        entries: (entries || []).map((entry) => ({
+          itemId: entry.itemId ?? entry.item_id,
+          status: entry.status,
+          position: entry.position,
+          actualMinutes: entry.actualMinutes ?? entry.actual_minutes ?? null,
+        })),
+      });
+    return updateDemo((s) => {
+      const plan = s.plans.find((p) => p.id === id);
+      if (plan) {
+        plan.entries = deepCopy(entries);
+        plan.updatedAt = nowISO();
+      }
+      return deepCopy(plan || null);
+    });
+  },
+  async deletePlan(id) {
+    if (this.isTauri()) return await invoke("delete_plan", { id });
+    return updateDemo((s) => {
+      s.plans = s.plans.filter((p) => p.id !== id);
+      return true;
+    });
+  },
+
+  // ---- Этап E: франшизы ----
+  async listFranchises() {
+    if (this.isTauri()) return await invoke("list_franchises");
+    const s = getDemoState();
+    return s.franchises.map((f) => ({
+      ...deepCopy(f),
+      partCount: s.franchiseItems.filter((l) => l.franchiseId === f.id).length,
+    }));
+  },
+  async getFranchise(id) {
+    if (this.isTauri()) return await invoke("get_franchise", { id });
+    const s = getDemoState();
+    const franchise = s.franchises.find((f) => f.id === id);
+    if (!franchise) return null;
+    const links = s.franchiseItems
+      .filter((l) => l.franchiseId === id)
+      .sort((a, b) => a.position - b.position);
+    const items = links
+      .map((l) => s.items.find((x) => x.id === l.itemId))
+      .filter(Boolean)
+      .map((x) => deepCopy(x));
+    return { franchise: deepCopy(franchise), items };
+  },
+  async createFranchise(payload) {
+    if (this.isTauri()) return await invoke("create_franchise", { payload });
+    const franchise = {
+      id: uid("fr"),
+      title: payload.title,
+      description: payload.description || null,
+      cover: payload.cover || null,
+      orderMode: payload.orderMode || "custom",
+      position: getDemoState().franchises.length,
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    };
+    return updateDemo((s) => {
+      s.franchises.push(franchise);
+      return deepCopy(franchise);
+    });
+  },
+  async updateFranchise(id, payload) {
+    if (this.isTauri())
+      return await invoke("update_franchise", { id, payload });
+    return updateDemo((s) => {
+      const f = s.franchises.find((x) => x.id === id);
+      if (f) Object.assign(f, payload, { updatedAt: nowISO() });
+      return null;
+    });
+  },
+  async deleteFranchise(id) {
+    if (this.isTauri()) return await invoke("delete_franchise", { id });
+    return updateDemo((s) => {
+      s.franchises = s.franchises.filter((f) => f.id !== id);
+      s.franchiseItems = s.franchiseItems.filter((l) => l.franchiseId !== id);
+      return true;
+    });
+  },
+  async addItemToFranchise(franchiseId, itemId, officialPosition = null) {
+    if (this.isTauri())
+      return await invoke("add_item_to_franchise", {
+        franchiseId,
+        itemId,
+        officialPosition,
+      });
+    return updateDemo((s) => {
+      const links = s.franchiseItems.filter(
+        (l) => l.franchiseId === franchiseId,
+      );
+      if (!links.some((l) => l.itemId === itemId)) {
+        s.franchiseItems.push({
+          franchiseId,
+          itemId,
+          position: links.length,
+          officialPosition,
+          addedAt: nowISO(),
+        });
+      }
+      return null;
+    });
+  },
+  async removeItemFromFranchise(franchiseId, itemId) {
+    if (this.isTauri())
+      return await invoke("remove_item_from_franchise", {
+        franchiseId,
+        itemId,
+      });
+    return updateDemo((s) => {
+      s.franchiseItems = s.franchiseItems.filter(
+        (l) => !(l.franchiseId === franchiseId && l.itemId === itemId),
+      );
+      return null;
+    });
+  },
+  async reorderFranchise(franchiseId, itemIds) {
+    if (this.isTauri())
+      return await invoke("reorder_franchise", { franchiseId, itemIds });
+    return updateDemo((s) => {
+      itemIds.forEach((itemId, index) => {
+        const link = s.franchiseItems.find(
+          (l) => l.franchiseId === franchiseId && l.itemId === itemId,
+        );
+        if (link) link.position = index;
+      });
+      return null;
+    });
+  },
+  async franchisesOfItem(id) {
+    if (this.isTauri()) return await invoke("franchises_of_item", { id });
+    const s = getDemoState();
+    const ids = s.franchiseItems
+      .filter((l) => l.itemId === id)
+      .map((l) => l.franchiseId);
+    return s.franchises
+      .filter((f) => ids.includes(f.id))
+      .map((f) => ({
+        ...deepCopy(f),
+        partCount: s.franchiseItems.filter((l) => l.franchiseId === f.id)
+          .length,
+      }));
+  },
+
+  // ---- Этап F: статистика ----
+  async getStatsDetailed(period) {
+    if (this.isTauri()) return await invoke("get_stats_detailed", { period });
+    // Demo: честные агрегаты по демо-данным (только известные значения).
+    const s = getDemoState();
+    const live = s.items.filter((x) => !x.deletedAt);
+    const completed = live.filter((x) => x.status === "completed");
+    const byType = {};
+    for (const item of completed)
+      byType[item.type] = (byType[item.type] || 0) + 1;
+    const genres = {};
+    for (const item of completed)
+      for (const g of item.genres || []) genres[g] = (genres[g] || 0) + 1;
+    const genreDistribution = Object.entries(genres)
+      .map(([genre, count]) => ({ genre, count }))
+      .sort((a, b) => b.count - a.count);
+    const timeByType = {};
+    let movieMinutes = 0;
+    for (const item of live) {
+      if (
+        item.type === "movie" &&
+        (item.progress?.watched || item.status === "completed")
+      ) {
+        if (item.runtime > 0)
+          movieMinutes += item.runtime * (1 + (item.progress?.replays || 0));
+      }
+      if (item.type === "game") {
+        const hours = Number(item.progress?.hoursPlayed || 0);
+        if (hours > 0) {
+          timeByType.game = Math.round((timeByType.game || 0) + hours * 60);
+        }
+      }
+    }
+    if (movieMinutes > 0) timeByType.movie = movieMinutes;
+    const mangaChapters = live
+      .filter((x) => x.type === "manga")
+      .reduce((sum, x) => Math.max(sum, Number(x.progress?.chapter || 0)), 0);
+    const rated = live.filter((x) => x.rating != null);
+    return {
+      period: "Всё время",
+      completedByType: byType,
+      watchedMovies: live.filter(
+        (x) =>
+          x.type === "movie" &&
+          (x.progress?.watched || x.status === "completed"),
+      ).length,
+      watchedVideos: live.filter(
+        (x) =>
+          x.type === "video" &&
+          (x.progress?.watched || x.status === "completed"),
+      ).length,
+      gamesCompleted: completed.filter((x) => x.type === "game").length,
+      booksFinished: byType.book || 0,
+      mangaChapters,
+      genreDistribution,
+      ratingDynamics: [],
+      timeByType,
+      totalCompleted: completed.length,
+      topGenre: genreDistribution[0]?.genre || null,
+      topType:
+        Object.entries(byType).sort((a, b) => b[1] - a[1])[0]?.[0] || null,
+      averageRating: rated.length
+        ? rated.reduce((sum, x) => sum + Number(x.rating), 0) / rated.length
+        : null,
+    };
+  },
+
+  // ---- Этап G: умные коллекции ----
+  async listSmartCollections() {
+    if (this.isTauri()) return await invoke("list_smart_collections");
+    const s = getDemoState();
+    const live = s.items.filter((x) => !x.deletedAt);
+    return s.smartCollections.map((c) => ({
+      ...deepCopy(c),
+      itemCount: live.filter((item) => smartMatches(c.rules, item)).length,
+    }));
+  },
+  async getSmartCollectionItems(id) {
+    if (this.isTauri())
+      return await invoke("get_smart_collection_items", { id });
+    const s = getDemoState();
+    const collection = s.smartCollections.find((c) => c.id === id);
+    if (!collection) return [];
+    return s.items
+      .filter((x) => !x.deletedAt && smartMatches(collection.rules, x))
+      .map((x) => deepCopy(x));
+  },
+  async createSmartCollection(payload) {
+    if (this.isTauri())
+      return await invoke("create_smart_collection", { payload });
+    const smart = {
+      id: uid("smart"),
+      name: payload.name,
+      description: payload.description || null,
+      rules: payload.rules,
+      position: getDemoState().smartCollections.length,
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    };
+    return updateDemo((s) => {
+      s.smartCollections.push(smart);
+      return deepCopy(smart);
+    });
+  },
+  async updateSmartCollection(id, payload) {
+    if (this.isTauri())
+      return await invoke("update_smart_collection", { id, payload });
+    return updateDemo((s) => {
+      const c = s.smartCollections.find((x) => x.id === id);
+      if (c) Object.assign(c, payload, { updatedAt: nowISO() });
+      return null;
+    });
+  },
+  async deleteSmartCollection(id) {
+    if (this.isTauri()) return await invoke("delete_smart_collection", { id });
+    return updateDemo((s) => {
+      s.smartCollections = s.smartCollections.filter((c) => c.id !== id);
+      return true;
+    });
+  },
+
   async updatePreferences(payload) {
     if (this.isTauri()) return await invoke("update_preferences", { payload });
     return updateDemo((s) => {
@@ -2149,6 +2611,143 @@ export const api = {
   },
 };
 
+// Этап G (demo): правила умной коллекции для demo-режима.
+function smartMatches(rules, item) {
+  if (!rules) return true;
+  const list = (v) => (Array.isArray(v) ? v : []);
+  if (
+    list(rules.tags).length &&
+    !(item.tags || []).some((t) =>
+      list(rules.tags).some((r) => r.toLowerCase() === t.toLowerCase()),
+    )
+  )
+    return false;
+  if (
+    list(rules.genres).length &&
+    !(item.genres || []).some((g) =>
+      list(rules.genres).some((r) => r.toLowerCase() === g.toLowerCase()),
+    )
+  )
+    return false;
+  if (list(rules.types).length && !list(rules.types).includes(item.type))
+    return false;
+  if (
+    list(rules.statuses).length &&
+    !list(rules.statuses).includes(item.status)
+  )
+    return false;
+  if (rules.minRating != null && Number(item.rating || 0) < rules.minRating)
+    return false;
+  if (
+    rules.unwatched &&
+    (item.status === "completed" || item.progress?.watched)
+  )
+    return false;
+  if (rules.staleDays != null) {
+    const ts = item.lastInteractionAt || item.updatedAt || item.addedAt;
+    const ageDays = (Date.now() - new Date(ts).getTime()) / 86400000;
+    if (!(ageDays > rules.staleDays)) return false;
+  }
+  if (rules.minPercent != null || rules.maxPercent != null) {
+    const p = smartPercent(item);
+    if (p == null) return false;
+    if (rules.minPercent != null && p < rules.minPercent) return false;
+    if (rules.maxPercent != null && p > rules.maxPercent) return false;
+  }
+  return true;
+}
+function smartPercent(item) {
+  const p = item.progress || {};
+  if (item.type === "book") {
+    if (typeof p.percent === "number") return p.percent;
+    if (typeof p.page === "number" && item.pages > 0)
+      return Math.round((p.page * 100) / item.pages);
+    return null;
+  }
+  if (
+    item.type === "manga" &&
+    item.totalChapters > 0 &&
+    typeof p.chapter === "number"
+  )
+    return Math.round((p.chapter * 100) / item.totalChapters);
+  if (
+    (item.type === "series" || item.type === "anime") &&
+    item.totalEpisodes > 0 &&
+    typeof p.episode === "number"
+  )
+    return Math.round((p.episode * 100) / item.totalEpisodes);
+  return null;
+}
+// Этап B (demo): честный процент и сводка прогресса для раздела «Продолжить».
+function continuePercent(item) {
+  const p = item.progress || {};
+  const clamp = (v) => Math.max(0, Math.min(100, v));
+  if (item.type === "book") {
+    if (typeof p.percent === "number") return clamp(p.percent);
+    if (typeof p.page === "number" && item.pages > 0)
+      return clamp(Math.round((p.page * 100) / item.pages));
+    return null;
+  }
+  if (item.type === "manga") {
+    if (typeof p.chapter === "number" && item.totalChapters > 0)
+      return clamp(Math.round((p.chapter * 100) / item.totalChapters));
+    return null;
+  }
+  if (item.type === "series" || item.type === "anime") {
+    if (typeof p.episode === "number" && item.totalEpisodes > 0)
+      return clamp(Math.round((p.episode * 100) / item.totalEpisodes));
+    return null;
+  }
+  return null;
+}
+function continueSummary(item) {
+  const p = item.progress || {};
+  switch (item.type) {
+    case "movie":
+      return p.watched ? "Просмотрен" : "Не просмотрен";
+    case "series": {
+      const base = `Сезон ${p.season || 1} · серия ${p.episode || 1}`;
+      if (typeof p.episodesWatched === "number" && item.totalEpisodes)
+        return `${base} · всего серий ${p.episodesWatched}/${item.totalEpisodes}`;
+      return base;
+    }
+    case "anime": {
+      const tail = p.seasonCompleted ? " · сезон завершён" : "";
+      return `Сезон ${p.season || 1} · серия ${p.episode || 1}${tail}`;
+    }
+    case "manga": {
+      if (typeof p.chapter === "number" && typeof p.volume === "number")
+        return `Том ${p.volume} · глава ${p.chapter}`;
+      if (typeof p.chapter === "number") return `Глава ${p.chapter}`;
+      if (typeof p.volume === "number") return `Том ${p.volume}`;
+      return "Читается";
+    }
+    case "book": {
+      if (typeof p.page === "number")
+        return item.pages
+          ? `Страница ${p.page} из ${item.pages}`
+          : `Страница ${p.page}`;
+      if (typeof p.percent === "number") return `${p.percent}% прочитано`;
+      return "Читается";
+    }
+    case "game": {
+      const label =
+        {
+          playing: "Проходится",
+          on_hold: "Приостановлена",
+          completed: "Пройдена",
+          completed_100: "Пройдена на 100%",
+          abandoned: "Заброшена",
+          not_started: "Не начата",
+        }[p.playStatus || "playing"] || "Проходится";
+      return p.note ? `${label} · ${p.note}` : label;
+    }
+    case "video":
+      return p.watched ? "Просмотрено" : "Не просмотрено";
+    default:
+      return "В процессе";
+  }
+}
 function statsOf(items) {
   const total = items.length;
   const count = (status) => items.filter((x) => x.status === status).length;

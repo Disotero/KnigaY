@@ -1878,8 +1878,12 @@ body {
 .chip {
   font-size: 11px;
 }
-.mood-label { font-size: 12px; }
-.mood-chip { font-size: 9px; }
+.mood-label {
+  font-size: 12px;
+}
+.mood-chip {
+  font-size: 9px;
+}
 .select-filter {
   font-size: 10.5px;
 }
@@ -1961,4 +1965,121 @@ html.tauri .app-window {
   border: 0;
   outline: 0;
   box-shadow: none;
+}
+
+/* ---- Раздел «Продолжить» (Этап B) ---- */
+.continue-row {
+  align-items: flex-start;
+  gap: 10px;
+}
+.continue-row .progress-info {
+  flex: 1;
+  min-width: 0;
+}
+.continue-when {
+  display: block;
+  margin-top: 3px;
+  opacity: 0.55;
+  font-size: 11px;
+}
+.continue-progress-unknown {
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.16) 0 6px,
+    rgba(255, 255, 255, 0.08) 6px 12px
+  );
+}
+.continue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  width: 100%;
+}
+.continue-actions .btn {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+/* Чекбоксы и даты в карточке произведения (Этап A) */
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text, #e8e8ea);
+}
+.check-row input[type="checkbox"] {
+  accent-color: var(--accent, #d9a441);
+  width: 16px;
+  height: 16px;
+}
+
+/* ---- План (Этап D) ---- */
+.plan-entry {
+  align-items: center;
+}
+.plan-mark {
+  display: inline-block;
+  width: 14px;
+  color: var(--accent, #d9a441);
+}
+.plan-done {
+  opacity: 0.62;
+}
+.plan-done .plan-mark {
+  color: #7dc98f;
+}
+
+/* ---- Статистика (Этап F) ---- */
+.stat-genre {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+.stat-genre span {
+  width: 92px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+.stat-genre b {
+  min-width: 22px;
+  text-align: right;
+}
+.stat-bar {
+  flex: 1;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.stat-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent, #d9a441), #b9852f);
+  border-radius: 4px;
+}
+.section-title {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  opacity: 0.55;
+  margin: 4px 0 2px;
+}
+
+/* ---- Навигация на 6 вкладок ---- */
+.bottom-nav .nav-item span:last-child {
+  font-size: 10px;
+}
+.bottom-nav .nav-item {
+  min-width: 0;
+  padding: 6px 4px;
+}
+
+/* ---- Франшизы (Этап E) ---- */
+.franchise-part {
+  align-items: center;
 }

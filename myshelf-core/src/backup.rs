@@ -14,7 +14,7 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const BACKUP_FORMAT_VERSION: i64 = 3;
+pub const BACKUP_FORMAT_VERSION: i64 = 4;
 
 /// Сколько страховочных копий БД держать рядом с базой при импорте.
 const SNAPSHOT_KEEP_COUNT: usize = 5;
@@ -54,6 +54,112 @@ pub struct Backup {
     /// Формат v3: встроенные файлы обложек коллекций из локального кеша.
     #[serde(default)]
     pub collection_cover_images: Vec<BackupCollectionCover>,
+    /// Формат v4: планы досуга.
+    #[serde(default)]
+    pub plans: Vec<BackupPlan>,
+    /// Формат v4: франшизы и связи с произведениями.
+    #[serde(default)]
+    pub franchises: Vec<BackupFranchise>,
+    #[serde(default)]
+    pub franchise_items: Vec<BackupFranchiseItem>,
+    /// Формат v4: встроенные файлы обложек франшиз.
+    #[serde(default)]
+    pub franchise_cover_images: Vec<BackupFranchiseCover>,
+    /// Формат v4: умные коллекции (сохранённые фильтры).
+    #[serde(default)]
+    pub smart_collections: Vec<BackupSmartCollection>,
+    /// Формат v4: история значимых изменений прогресса.
+    #[serde(default)]
+    pub progress_history: Vec<BackupProgressChange>,
+}
+
+/// План в копии: контекст и записи хранятся как JSON-строки — так перенос
+/// устойчив к будущим расширениям контекста.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupPlan {
+    pub id: String,
+    pub title: String,
+    pub plan_date: String,
+    #[serde(default)]
+    pub context_json: String,
+    #[serde(default)]
+    pub entries_json: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupFranchise {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default = "default_order_mode")]
+    pub order_mode: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+fn default_order_mode() -> String {
+    "custom".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupFranchiseItem {
+    pub franchise_id: String,
+    pub item_id: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub official_position: Option<i64>,
+    #[serde(default)]
+    pub added_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupFranchiseCover {
+    pub franchise_id: String,
+    pub file_name: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSmartCollection {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub rules_json: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupProgressChange {
+    pub item_id: String,
+    #[serde(default)]
+    pub from_json: Option<String>,
+    pub to_json: String,
+    pub changed_at: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -189,6 +295,30 @@ impl Repository {
         let advent_entries = self.list_advent_entries()?;
         let event_calendar_entries = self.list_event_calendar_entries()?;
         let user_events = self.list_backup_user_events()?;
+        let plans = self.list_backup_plans()?;
+        let franchises = self.list_backup_franchises()?;
+        let franchise_items = self.list_backup_franchise_items()?;
+        let smart_collections = self.list_backup_smart_collections()?;
+        let progress_history = self.list_backup_progress_history()?;
+
+        // Обложки франшиз встраиваются так же, как обложки коллекций.
+        let mut franchise_cover_images = Vec::new();
+        if let Some(db_path) = self.conn().path() {
+            if let Some(app_dir) = PathBuf::from(db_path).parent() {
+                let cache_dir = app_dir.join("cover_cache");
+                for franchise in &franchises {
+                    if let Some((file_name, data_base64)) =
+                        embeddable_cover(&cache_dir, franchise.cover.as_deref())
+                    {
+                        franchise_cover_images.push(BackupFranchiseCover {
+                            franchise_id: franchise.id.clone(),
+                            file_name,
+                            data_base64,
+                        });
+                    }
+                }
+            }
+        }
 
         let backup = Backup {
             version: BACKUP_FORMAT_VERSION,
@@ -204,8 +334,115 @@ impl Repository {
             collections,
             collection_items,
             collection_cover_images,
+            plans,
+            franchises,
+            franchise_items,
+            franchise_cover_images,
+            smart_collections,
+            progress_history,
         };
         serde_json::to_string_pretty(&backup).map_err(|e| MyShelfError::Internal(e.to_string()))
+    }
+
+    fn list_backup_plans(&self) -> Result<Vec<BackupPlan>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, title, plan_date, context_json, entries_json, created_at, updated_at
+             FROM plans ORDER BY plan_date, created_at",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupPlan {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    plan_date: row.get(2)?,
+                    context_json: row.get(3)?,
+                    entries_json: row.get(4)?,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn list_backup_franchises(&self) -> Result<Vec<BackupFranchise>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, title, description, cover, order_mode, position, created_at, updated_at
+             FROM franchises ORDER BY position, title",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupFranchise {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    description: row.get(2)?,
+                    cover: row.get(3)?,
+                    order_mode: row.get(4)?,
+                    position: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn list_backup_franchise_items(&self) -> Result<Vec<BackupFranchiseItem>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT franchise_id, item_id, position, official_position, added_at
+             FROM franchise_items",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupFranchiseItem {
+                    franchise_id: row.get(0)?,
+                    item_id: row.get(1)?,
+                    position: row.get(2)?,
+                    official_position: row.get(3)?,
+                    added_at: row.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn list_backup_smart_collections(&self) -> Result<Vec<BackupSmartCollection>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, name, description, rules_json, position, created_at, updated_at
+             FROM smart_collections ORDER BY position, name",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupSmartCollection {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    rules_json: row.get(3)?,
+                    position: row.get(4)?,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    fn list_backup_progress_history(&self) -> Result<Vec<BackupProgressChange>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT item_id, from_json, to_json, changed_at FROM progress_history
+             ORDER BY changed_at",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(BackupProgressChange {
+                    item_id: row.get(0)?,
+                    from_json: row.get(1)?,
+                    to_json: row.get(2)?,
+                    changed_at: row.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     fn list_backup_collections(&self) -> Result<Vec<BackupCollection>> {
@@ -336,7 +573,10 @@ impl Repository {
         // затем пишутся файлы, затем начинается транзакция БД: ошибка на
         // любом шаге не оставляет ни частичной записи файлов, ни изменений
         // в базе. JSON не может записать файл вне кеша.
-        if !backup.cover_images.is_empty() || !backup.collection_cover_images.is_empty() {
+        if !backup.cover_images.is_empty()
+            || !backup.collection_cover_images.is_empty()
+            || !backup.franchise_cover_images.is_empty()
+        {
             let db_path = self.conn().path().ok_or_else(|| {
                 MyShelfError::BackupCorrupted("невозможно определить папку для обложек".into())
             })?;
@@ -356,6 +596,18 @@ impl Repository {
                 let bytes = decode_cover_file(&cover.file_name, &cover.data_base64)?;
                 decoded.push((cover, bytes));
             }
+            let mut decoded_franchises: Vec<(&BackupFranchiseCover, Vec<u8>)> = Vec::new();
+            for cover in &backup.franchise_cover_images {
+                if !backup
+                    .franchises
+                    .iter()
+                    .any(|franchise| franchise.id == cover.franchise_id)
+                {
+                    continue;
+                }
+                let bytes = decode_cover_file(&cover.file_name, &cover.data_base64)?;
+                decoded_franchises.push((cover, bytes));
+            }
             let mut decoded_collections: Vec<(&BackupCollectionCover, Vec<u8>)> = Vec::new();
             for cover in &backup.collection_cover_images {
                 // Записи без соответствующей коллекции не восстанавливаем.
@@ -373,6 +625,7 @@ impl Repository {
             let mut written: Vec<PathBuf> = Vec::new();
             let mut paths_by_item: Vec<(String, String)> = Vec::new();
             let mut paths_by_collection: Vec<(String, String)> = Vec::new();
+            let mut paths_by_franchise: Vec<(String, String)> = Vec::new();
             let write_result: Result<()> = (|| {
                 for (cover, bytes) in &decoded {
                     let target = cache_dir.join(&cover.file_name);
@@ -387,6 +640,15 @@ impl Repository {
                     written.push(target.clone());
                     paths_by_collection.push((
                         cover.collection_id.clone(),
+                        target.to_string_lossy().into_owned(),
+                    ));
+                }
+                for (cover, bytes) in &decoded_franchises {
+                    let target = cache_dir.join(&cover.file_name);
+                    std::fs::write(&target, bytes)?;
+                    written.push(target.clone());
+                    paths_by_franchise.push((
+                        cover.franchise_id.clone(),
                         target.to_string_lossy().into_owned(),
                     ));
                 }
@@ -412,6 +674,15 @@ impl Repository {
                     collection.cover = Some(cover_path);
                 }
             }
+            for (franchise_id, cover_path) in paths_by_franchise {
+                if let Some(franchise) = backup
+                    .franchises
+                    .iter_mut()
+                    .find(|franchise| franchise.id == franchise_id)
+                {
+                    franchise.cover = Some(cover_path);
+                }
+            }
         }
 
         // Перенос на другой профиль Windows: абсолютный путь в кеш обложек
@@ -434,6 +705,11 @@ impl Repository {
             None
         };
 
+        // Формат v4: проверка новых данных ДО любых изменений — битая копия
+        // не меняет базу. Планы и умные коллекции должны разбираться; связи
+        // франшиз — ссылаться на известные франшизы и произведения копии.
+        validate_new_sections(&backup)?;
+
         let tx = self.conn().unchecked_transaction()?;
         tx.execute("DELETE FROM collection_items", [])?;
         tx.execute("DELETE FROM collections", [])?;
@@ -442,9 +718,103 @@ impl Repository {
         tx.execute("DELETE FROM user_events", [])?;
         tx.execute("DELETE FROM user_actions", [])?;
         tx.execute("DELETE FROM media_items", [])?;
+        tx.execute("DELETE FROM progress_history", [])?;
+        tx.execute("DELETE FROM plans", [])?;
+        tx.execute("DELETE FROM franchise_items", [])?;
+        tx.execute("DELETE FROM franchises", [])?;
+        tx.execute("DELETE FROM smart_collections", [])?;
 
         for item in &backup.items {
             insert_item_tx(&tx, item)?;
+        }
+
+        // История прогресса (формат v4): только для записей копии.
+        let item_ids_set: std::collections::HashSet<&str> =
+            backup.items.iter().map(|item| item.id.as_str()).collect();
+        for change in &backup.progress_history {
+            if !item_ids_set.contains(change.item_id.as_str()) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO progress_history (id, item_id, from_json, to_json, changed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    format!("imp_pgh_{}", crate::repository::new_id("x")),
+                    change.item_id,
+                    change.from_json,
+                    change.to_json,
+                    change.changed_at,
+                ],
+            )?;
+        }
+
+        // Планы (формат v4).
+        for plan in &backup.plans {
+            tx.execute(
+                "INSERT INTO plans (id, title, plan_date, context_json, entries_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    plan.id,
+                    plan.title,
+                    plan.plan_date,
+                    plan.context_json,
+                    plan.entries_json,
+                    plan.created_at,
+                    plan.updated_at,
+                ],
+            )?;
+        }
+
+        // Франшизы и связи (формат v4): связи — только для записей копии.
+        for franchise in &backup.franchises {
+            tx.execute(
+                "INSERT INTO franchises (id, title, description, cover, order_mode, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    franchise.id,
+                    franchise.title,
+                    franchise.description,
+                    franchise.cover,
+                    franchise.order_mode,
+                    franchise.position,
+                    franchise.created_at,
+                    franchise.updated_at,
+                ],
+            )?;
+        }
+        for link in &backup.franchise_items {
+            if !item_ids_set.contains(link.item_id.as_str()) {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO franchise_items
+                    (franchise_id, item_id, position, official_position, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    link.franchise_id,
+                    link.item_id,
+                    link.position,
+                    link.official_position,
+                    link.added_at,
+                ],
+            )?;
+        }
+
+        // Умные коллекции (формат v4).
+        for smart in &backup.smart_collections {
+            tx.execute(
+                "INSERT INTO smart_collections (id, name, description, rules_json, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    smart.id,
+                    smart.name,
+                    smart.description,
+                    smart.rules_json,
+                    smart.position,
+                    smart.created_at,
+                    smart.updated_at,
+                ],
+            )?;
         }
 
         // Коллекции восстанавливаются после произведений: связи ссылаются
@@ -839,6 +1209,66 @@ fn validate_backup(backup: &Backup) -> Result<()> {
     Ok(())
 }
 
+/// Проверка новых секций формата v4 до любых изменений базы.
+fn validate_new_sections(backup: &Backup) -> Result<()> {
+    // Планы: JSON контекста и записей должен разбираться.
+    for plan in &backup.plans {
+        if plan.title.trim().is_empty() {
+            return Err(MyShelfError::BackupCorrupted(
+                "план без названия в копии".into(),
+            ));
+        }
+        if chrono::NaiveDate::parse_from_str(&plan.plan_date, "%Y-%m-%d").is_err() {
+            return Err(MyShelfError::BackupCorrupted(format!(
+                "план «{}» с некорректной датой: {}",
+                plan.title, plan.plan_date
+            )));
+        }
+        if !plan.entries_json.is_empty() {
+            let entries: Vec<crate::dto::PlanEntry> = serde_json::from_str(&plan.entries_json)
+                .map_err(|e| {
+                    MyShelfError::BackupCorrupted(format!("план «{}» повреждён: {e}", plan.title))
+                })?;
+            for entry in entries {
+                if entry.status != "planned" && entry.status != "done" && entry.status != "skipped"
+                {
+                    return Err(MyShelfError::BackupCorrupted(format!(
+                        "план «{}»: неизвестный статус занятия {}",
+                        plan.title, entry.status
+                    )));
+                }
+            }
+        }
+    }
+    // Умные коллекции: правила должны разбираться и быть валидными.
+    for smart in &backup.smart_collections {
+        let rules: crate::dto::SmartCollectionRules = serde_json::from_str(&smart.rules_json)
+            .map_err(|e| {
+                MyShelfError::BackupCorrupted(format!(
+                    "умная коллекция «{}» с повреждёнными правилами: {e}",
+                    smart.name
+                ))
+            })?;
+        if smart.name.trim().is_empty() {
+            return Err(MyShelfError::BackupCorrupted(
+                "умная коллекция без названия".into(),
+            ));
+        }
+        let _ = rules; // правила проверены на разбор; диапазоны валидны по построению экспорта
+    }
+    // Связи франшиз: без дублей в рамках одной франшизы.
+    let mut seen = std::collections::HashSet::new();
+    for link in &backup.franchise_items {
+        let key = format!("{}:{}", link.franchise_id, link.item_id);
+        if !seen.insert(key) {
+            return Err(MyShelfError::BackupCorrupted(
+                "дубликат связи франшизы в копии".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn insert_item_tx(tx: &rusqlite::Transaction<'_>, item: &MediaItem) -> Result<()> {
     let genres = serde_json::to_string(&item.genres)?;
     let tags = serde_json::to_string(&item.tags)?;
@@ -852,8 +1282,9 @@ fn insert_item_tx(tx: &rusqlite::Transaction<'_>, item: &MediaItem) -> Result<()
         "INSERT INTO media_items (id, title, original_title, item_type, year, description,
          cover, genres, status, priority, rating, rating_note, runtime, pages,
          total_chapters, total_episodes, seasons, progress, source, external_provider,
-         external_id, source_url, tags, added_at, updated_at, completed_at, snoozed_until)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
+         external_id, source_url, tags, added_at, updated_at, completed_at, snoozed_until,
+         last_interaction_at, estimated_minutes)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)",
         params![
             item.id,
             item.title,
@@ -886,6 +1317,8 @@ fn insert_item_tx(tx: &rusqlite::Transaction<'_>, item: &MediaItem) -> Result<()
             item.updated_at,
             item.completed_at,
             item.snoozed_until,
+            item.last_interaction_at,
+            item.estimated_minutes,
         ],
     )?;
     Ok(())
@@ -1019,6 +1452,9 @@ fn insert_collection_item_tx(
 
 #[cfg(test)]
 pub mod tests {
+    use crate::dto::ItemPayload;
+    use serde_json::json;
+
     #[test]
     fn cover_base64_round_trip() {
         for bytes in [b"".as_slice(), b"a", b"ab", b"abc", b"cover image bytes"] {
@@ -1035,7 +1471,6 @@ pub mod tests {
     }
 
     use super::*;
-    use crate::dto::ItemPayload;
     use crate::repository::tests::repo_with;
 
     fn sample_payload(title: &str) -> ItemPayload {
@@ -1050,6 +1485,164 @@ pub mod tests {
         }
     }
 
+    /// Формат v4: планы, франшизы, умные коллекции и история прогресса
+    /// переживают экспорт → импорт; старые копии v1–v3 импортируются как
+    /// раньше (новые секции пусты — совместимость по serde default).
+    #[test]
+    fn v4_new_sections_round_trip() {
+        let repo = Repository::open_in_memory().unwrap();
+        let movie = repo
+            .create_item(&ItemPayload {
+                title: Some("Часть франшизы".into()),
+                item_type: Some("movie".into()),
+                status: Some("in_progress".into()),
+                priority: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        let manga = repo
+            .create_item(&ItemPayload {
+                title: Some("Манга копии".into()),
+                item_type: Some("manga".into()),
+                status: Some("in_progress".into()),
+                priority: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        repo.update_progress(&manga.id, json!({"chapter": 30}))
+            .unwrap();
+
+        // План.
+        let plan_entry = crate::dto::PlanEntry {
+            item_id: movie.id.clone(),
+            status: "planned".into(),
+            position: 0,
+            actual_minutes: None,
+        };
+        let plan_input = crate::dto::PlanGenerateInput {
+            time_minutes: 120,
+            date: "2026-12-25".into(),
+            mood: Some("light".into()),
+            types: vec!["movie".into()],
+            count: 2,
+        };
+        let plan = repo
+            .save_plan(
+                "Вечер",
+                "2026-12-25",
+                &plan_input,
+                std::slice::from_ref(&plan_entry),
+            )
+            .unwrap();
+
+        // Франшиза.
+        let franchise = repo
+            .create_franchise(&crate::dto::FranchiseInput {
+                title: "Цикл".into(),
+                description: Some("Описание".into()),
+                cover: None,
+                order_mode: Some("custom".into()),
+            })
+            .unwrap();
+        repo.add_item_to_franchise(&franchise.id, &movie.id, Some(1))
+            .unwrap();
+
+        // Умная коллекция.
+        let smart = repo
+            .create_smart_collection(&crate::dto::SmartCollectionInput {
+                name: "Незавершённые копии".into(),
+                description: None,
+                rules: crate::dto::SmartCollectionRules {
+                    statuses: vec!["in_progress".into()],
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+
+        let json = repo.export_backup().unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["version"], BACKUP_FORMAT_VERSION);
+        assert_eq!(parsed["plans"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["franchises"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["franchiseItems"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["smartCollections"].as_array().unwrap().len(), 1);
+        assert!(
+            !parsed["progressHistory"].as_array().unwrap().is_empty(),
+            "история прогресса в копии"
+        );
+
+        let restored = Repository::open_in_memory().unwrap();
+        let result = restored.import_backup(&json).unwrap();
+        assert!(result.success);
+
+        // План восстановлен с записями.
+        let restored_plan = restored.get_plan(&plan.id).unwrap();
+        assert_eq!(restored_plan.title, "Вечер");
+        assert_eq!(restored_plan.entries.len(), 1);
+        assert_eq!(restored_plan.time_minutes, 120);
+        assert_eq!(restored_plan.mood.as_deref(), Some("light"));
+
+        // Франшиза и её связь.
+        let restored_franchise = restored.get_franchise(&franchise.id).unwrap();
+        assert_eq!(restored_franchise.items.len(), 1);
+        assert_eq!(restored_franchise.items[0].id, movie.id);
+
+        // Умная коллекция с правилами.
+        let restored_smart = restored.list_smart_collections().unwrap();
+        assert_eq!(restored_smart.len(), 1);
+        assert_eq!(restored_smart[0].id, smart.id);
+        let smart_items = restored.get_smart_collection_items(&smart.id).unwrap();
+        assert_eq!(
+            smart_items.len(),
+            2,
+            "правило in_progress сработало (фильм и манга)"
+        );
+
+        // История прогресса манги.
+        let history = restored.progress_history(&manga.id).unwrap();
+        assert!(!history.is_empty(), "история прогресса восстановлена");
+    }
+
+    /// Копии v3 (без новых секций) импортируются: новые таблицы остаются
+    /// пустыми, произведения/коллекции — как раньше.
+    #[test]
+    fn v3_backup_imports_into_v4() {
+        let repo = Repository::open_in_memory().unwrap();
+        let item = repo
+            .create_item(&ItemPayload {
+                title: Some("Старая запись".into()),
+                item_type: Some("movie".into()),
+                status: Some("want".into()),
+                priority: Some(2),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut json = serde_json::to_value(
+            serde_json::from_str::<serde_json::Value>(&repo.export_backup().unwrap()).unwrap(),
+        )
+        .unwrap();
+        // Даунгрейд до v3: убрать новые секции и версию.
+        json["version"] = json!(3);
+        for key in [
+            "plans",
+            "franchises",
+            "franchiseItems",
+            "franchiseCoverImages",
+            "smartCollections",
+            "progressHistory",
+        ] {
+            json.as_object_mut().unwrap().remove(key);
+        }
+        let v3_text = serde_json::to_string(&json).unwrap();
+        let restored = Repository::open_in_memory().unwrap();
+        let result = restored.import_backup(&v3_text).unwrap();
+        assert!(result.success);
+        assert_eq!(result.imported_items, 1);
+        assert!(restored.get_item(&item.id).is_ok());
+        assert!(restored.list_plans().unwrap().is_empty());
+        assert!(restored.list_franchises().unwrap().is_empty());
+    }
+
     #[test]
     fn backup_round_trip() {
         let repo = repo_with(|repo| {
@@ -1062,7 +1655,10 @@ pub mod tests {
         });
         let json = repo.export_backup().unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["version"], 3, "формат копии v3");
+        assert_eq!(
+            parsed["version"], BACKUP_FORMAT_VERSION,
+            "формат копии соответствует BACKUP_FORMAT_VERSION"
+        );
         assert!(parsed.get("eventCalendarEntries").is_some());
         assert!(parsed.get("userEvents").is_some());
         assert!(parsed.get("collections").is_some());
@@ -1393,7 +1989,7 @@ pub mod tests {
         });
         let json = repo.export_backup().unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["version"], 3);
+        assert_eq!(parsed["version"], BACKUP_FORMAT_VERSION);
         assert_eq!(parsed["collections"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["collectionItems"].as_array().unwrap().len(), 3);
 

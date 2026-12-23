@@ -12,11 +12,12 @@
 //! - frontend вызывает только одну операцию на жест (см. api.js), но и
 //!   ручной `record_action` остаётся совместимым.
 
-use crate::dto::{ItemPayload, MediaItem, UserAction};
+use crate::dto::{ItemPayload, MediaItem, ProgressChange, UserAction};
 use crate::error::{MyShelfError, Result};
 use crate::repository::Repository;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::json;
 
 /// Все типы действий, известные приложению. Frontend использует те же
 /// имена (см. api.js: recordAction/shown/refresh) — расхождение
@@ -41,6 +42,16 @@ pub mod action_type {
     pub const RECOMMENDATIONS_REFRESHED: &str = "recommendations_refreshed";
     /// Произведение показано пользователю в подборке (value = {itemIds}).
     pub const RECOMMENDATION_SHOWN: &str = "recommendation_shown";
+    /// Явное «понравилось» (обратная связь рекомендациям, Этап C).
+    pub const LIKED: &str = "liked";
+    /// Явное «не понравилось».
+    pub const DISLIKED: &str = "disliked";
+    /// «Хочу посмотреть позже» — мягкая отсрочка без смены статуса.
+    pub const WANT_LATER: &str = "want_later";
+    /// «Не показывать это произведение повторно».
+    pub const HIDDEN: &str = "hidden";
+    /// «Не предлагать подобное» — жанры записи попадают в нежелательные.
+    pub const DISLIKE_SIMILAR: &str = "dislike_similar";
 
     /// Действия, разрешённые для ручного вызова record_action.
     pub const ALL: &[&str] = &[
@@ -53,6 +64,11 @@ pub mod action_type {
         PROGRESS_UPDATED,
         RECOMMENDATIONS_REFRESHED,
         RECOMMENDATION_SHOWN,
+        LIKED,
+        DISLIKED,
+        WANT_LATER,
+        HIDDEN,
+        DISLIKE_SIMILAR,
     ];
 }
 
@@ -60,6 +76,31 @@ pub mod action_type {
 /// и повторную отправку одного и того же события frontend'ом. Для показов
 /// дедуплицируется только идентичный набор: другая подборка — новое событие.
 const DEDUP_WINDOW_HOURS: i64 = 6;
+
+/// Значимое ли изменение прогресса: значения действительно отличаются
+/// (частичные объекты сравниваются по фактическим ключам, null = отсутствие).
+pub(crate) fn significant_progress_change(
+    before: &Option<serde_json::Value>,
+    after: &serde_json::Value,
+) -> bool {
+    let empty = serde_json::Map::new();
+    let before_map = before
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .unwrap_or(&empty);
+    let after_map = after.as_object().unwrap_or(&empty);
+    // Убираем null-ключи из обеих сторон: null эквивалентен отсутствию.
+    let clean = |map: &serde_json::Map<String, serde_json::Value>| -> serde_json::Value {
+        let mut out = serde_json::Map::new();
+        for (k, v) in map {
+            if !v.is_null() {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::Value::Object(out)
+    };
+    clean(before_map) != clean(after_map)
+}
 
 fn now() -> DateTime<Utc> {
     Utc::now()
@@ -337,7 +378,8 @@ impl Repository {
         let value = serde_json::json!({ "rating": rating, "note": note.unwrap_or("") });
         let tx = self.conn().unchecked_transaction()?;
         let changed = tx.execute(
-            "UPDATE media_items SET rating = ?2, rating_note = ?3, updated_at = ?4
+            "UPDATE media_items SET rating = ?2, rating_note = ?3, updated_at = ?4,
+                last_interaction_at = ?4
              WHERE id = ?1 AND deleted = 0",
             params![id, rating, note, at.to_rfc3339()],
         )?;
@@ -360,7 +402,8 @@ impl Repository {
         }
         tx.execute(
             "UPDATE media_items SET status = 'in_progress',
-                completed_at = NULL, snoozed_until = NULL, updated_at = ?2
+                completed_at = NULL, snoozed_until = NULL, updated_at = ?2,
+                last_interaction_at = ?2
              WHERE id = ?1 AND deleted = 0",
             params![id, at.to_rfc3339()],
         )?;
@@ -400,6 +443,90 @@ impl Repository {
         Ok(item)
     }
 
+    /// Явная обратная связь по рекомендациям (Этап C): liked / disliked /
+    /// want_later / hidden / dislike_similar. Каждое значение — атомарная
+    /// транзакция с дедупликацией; жанровые последствия («не предлагать
+    /// подобное») применяются серверно, а не доверяются frontend.
+    pub fn set_item_feedback(&self, id: &str, feedback: &str) -> Result<MediaItem> {
+        let item = self.get_item(id)?;
+        let at = now();
+        let tx = self.conn().unchecked_transaction()?;
+        match feedback {
+            "liked" => {
+                insert_action_dedup(&tx, Some(id), action_type::LIKED, None, at)?;
+            }
+            "disliked" => {
+                insert_action_dedup(&tx, Some(id), action_type::DISLIKED, None, at)?;
+            }
+            "want_later" => {
+                insert_action_dedup(&tx, Some(id), action_type::WANT_LATER, None, at)?;
+            }
+            "hidden" => {
+                insert_action_dedup(&tx, Some(id), action_type::HIDDEN, None, at)?;
+            }
+            "dislike_similar" => {
+                // Жанры записи попадают в глобальные нежелательные (Этап C).
+                let mut prefs = self.get_preferences()?;
+                for genre in &item.genres {
+                    if !prefs
+                        .disliked_genres
+                        .iter()
+                        .any(|g| g.eq_ignore_ascii_case(genre))
+                    {
+                        prefs.disliked_genres.push(genre.clone());
+                    }
+                }
+                self.save_preferences_tx(&tx, &prefs)?;
+                insert_action_dedup(&tx, Some(id), action_type::DISLIKE_SIMILAR, None, at)?;
+            }
+            _ => {
+                return Err(MyShelfError::Validation(format!(
+                    "Неизвестная обратная связь: {feedback}"
+                )));
+            }
+        }
+        tx.commit()?;
+        self.get_item(id)
+    }
+
+    /// Список записей, скрытых из рекомендаций («не показывать повторно»).
+    /// Источник — события hidden: развернуть можно тем же действием.
+    pub fn hidden_item_ids(&self) -> Result<Vec<String>> {
+        let actions = self.list_actions(5000)?;
+        let mut hidden = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for action in actions {
+            if action.action_type == action_type::HIDDEN {
+                if let Some(id) = action.item_id {
+                    if seen.insert(id.clone()) {
+                        hidden.push(id);
+                    }
+                }
+            }
+        }
+        Ok(hidden)
+    }
+
+    /// Вернуть скрытую запись в рекомендации (снятие «не показывать»).
+    pub fn unhide_item(&self, id: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM user_actions WHERE item_id = ?1 AND action_type = ?2",
+            params![id, action_type::HIDDEN],
+        )?;
+        Ok(())
+    }
+
+    /// Сохранение настроек внутри внешней транзакции (для set_item_feedback).
+    fn save_preferences_tx(&self, tx: &Connection, prefs: &crate::dto::Preferences) -> Result<()> {
+        let payload = serde_json::to_string(prefs)?;
+        tx.execute(
+            "INSERT INTO preferences (id, payload) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET payload = excluded.payload",
+            params![payload],
+        )?;
+        Ok(())
+    }
+
     /// «Отложить»: статус deferred + snoozedUntil (default = срок из
     /// настроек) + событие `snoozed`.
     pub fn snooze_item(&self, id: &str, extra: Option<&ItemPayload>) -> Result<MediaItem> {
@@ -420,7 +547,7 @@ impl Repository {
         crate::repository::apply_payload_on(&tx, id, &payload)?;
         tx.execute(
             "UPDATE media_items SET status = 'deferred', completed_at = NULL,
-                snoozed_until = ?2, updated_at = ?3
+                snoozed_until = ?2, updated_at = ?3, last_interaction_at = ?3
              WHERE id = ?1 AND deleted = 0",
             params![id, until, at.to_rfc3339()],
         )?;
@@ -435,27 +562,92 @@ impl Repository {
         self.get_item(id)
     }
 
-    /// Обновление прогресса: запись + событие `progress_updated`
-    /// (и `completed`, если прогресс доведён до конца).
+    /// Обновление прогресса (Этап A): нормализация по типу, запись события
+    /// `progress_updated`, запись значимого изменения в `progress_history`
+    /// (только при фактической разнице значений — повторные нажатия с тем же
+    /// значением историю не засоряют) и обновление `last_interaction_at`.
+    /// Возвращает запись до изменения — для точечного обновления UI.
     pub fn update_progress(&self, id: &str, progress: serde_json::Value) -> Result<MediaItem> {
-        let item = self.get_item(id)?;
-        crate::repository::validate_progress(&item.item_type, &progress)?;
+        let before = self.get_item(id)?;
+        // Частичное обновление — merge поверх существующего прогресса:
+        // неуказанные поля сохраняются, null удаляет поле, чужие типу ключи
+        // и null-значения отбрасываются до валидации.
+        let mut merged = before.progress.clone().unwrap_or_else(|| json!({}));
+        if let (Some(target), Some(incoming)) = (merged.as_object_mut(), progress.as_object()) {
+            for (key, value) in incoming {
+                if value.is_null() {
+                    target.remove(key);
+                } else {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let normalized = crate::repository::filter_progress_for_type(&before.item_type, &merged);
+        let raw_empty = progress.as_object().map(|o| o.is_empty()).unwrap_or(true);
+        let normalized_empty = normalized.as_object().map(|o| o.is_empty()).unwrap_or(true);
+        if !raw_empty && normalized_empty {
+            return Err(MyShelfError::Validation(
+                "Прогресс не содержит полей, относящихся к этому типу произведения".into(),
+            ));
+        }
+        crate::repository::validate_progress(&before.item_type, &normalized)?;
         let at = now();
         let tx = self.conn().unchecked_transaction()?;
+
+        let changed = significant_progress_change(&before.progress, &normalized);
         tx.execute(
-            "UPDATE media_items SET progress = ?2, updated_at = ?3
+            "UPDATE media_items SET progress = ?2, updated_at = ?3, last_interaction_at = ?3
              WHERE id = ?1 AND deleted = 0",
-            params![id, progress.to_string(), at.to_rfc3339()],
+            params![id, normalized.to_string(), at.to_rfc3339()],
         )?;
         insert_action_dedup(
             &tx,
             Some(id),
             action_type::PROGRESS_UPDATED,
-            Some(&progress),
+            Some(&normalized),
             at,
         )?;
+        if changed {
+            tx.execute(
+                "INSERT INTO progress_history (id, item_id, from_json, to_json, changed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    crate::repository::new_id("pgh"),
+                    id,
+                    before.progress.as_ref().map(|p| p.to_string()),
+                    normalized.to_string(),
+                    at.to_rfc3339()
+                ],
+            )?;
+        }
         tx.commit()?;
         self.get_item(id)
+    }
+
+    /// История значимых изменений прогресса записи, новые сверху.
+    /// Возвращается как (когда, до, после) в JSON — frontend рисует список.
+    pub fn progress_history(&self, id: &str) -> Result<Vec<ProgressChange>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT from_json, to_json, changed_at FROM progress_history
+             WHERE item_id = ?1 ORDER BY changed_at DESC, id DESC LIMIT 100",
+        )?;
+        let rows = stmt
+            .query_map(params![id], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(from, to, at)| ProgressChange {
+                from: from.and_then(|f| serde_json::from_str(&f).ok()),
+                to: serde_json::from_str(&to).ok(),
+                changed_at: at,
+            })
+            .collect())
     }
 
     /// Общий каркас «статус + событие» в одной транзакции.
@@ -481,7 +673,7 @@ impl Repository {
             "UPDATE media_items SET status = ?2,
                 completed_at = CASE WHEN ?2 = 'completed' THEN COALESCE(?3, completed_at) ELSE NULL END,
                 snoozed_until = CASE WHEN ?2 = 'deferred' THEN snoozed_until ELSE NULL END,
-                updated_at = ?4
+                updated_at = ?4, last_interaction_at = ?4
              WHERE id = ?1 AND deleted = 0",
             params![id, status, completed_at, at.to_rfc3339()],
         )?;
@@ -503,6 +695,327 @@ pub mod tests {
     use crate::dto::ItemPayload;
     use crate::repository::tests::repo_with;
     use serde_json::json;
+
+    /// Этап A: у каждого типа медиа своё подмножество прогресса;
+    /// чужие типу ключи и несовместимые значения отклоняются.
+    #[test]
+    fn progress_by_type_accepts_and_rejects() {
+        repo_with(|repo| {
+            let created = repo.create_item(&movie("Кино", &["Драма"])).unwrap();
+            // Фильм: просмотр, дата, повтор.
+            let updated = repo
+                .update_progress(
+                    &created.id,
+                    json!({"watched": true, "watchedAt": "2026-12-20T20:00:00Z", "replays": 1}),
+                )
+                .unwrap();
+            let p = updated.progress.unwrap();
+            assert_eq!(p["watched"], json!(true));
+            assert_eq!(p["replays"], json!(1));
+
+            let game = repo
+                .create_item(&ItemPayload {
+                    title: Some("Игра".into()),
+                    item_type: Some("game".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            let updated = repo
+                .update_progress(
+                    &game.id,
+                    json!({
+                        "playStatus": "playing",
+                        "startedAt": "2026-12-01T00:00:00Z",
+                        "hoursPlayed": 12.5,
+                        "note": "Второй акт"
+                    }),
+                )
+                .unwrap();
+            assert_eq!(updated.progress.unwrap()["playStatus"], json!("playing"));
+
+            let manga = repo
+                .create_item(&ItemPayload {
+                    title: Some("Манга".into()),
+                    item_type: Some("manga".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            let updated = repo
+                .update_progress(&manga.id, json!({"chapter": 45, "volume": 5}))
+                .unwrap();
+            assert_eq!(updated.progress.unwrap()["volume"], json!(5));
+
+            let series = repo
+                .create_item(&ItemPayload {
+                    title: Some("Сериал".into()),
+                    item_type: Some("series".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            let updated = repo
+                .update_progress(
+                    &series.id,
+                    json!({"season": 2, "episode": 7, "episodesWatched": 19}),
+                )
+                .unwrap();
+            assert_eq!(updated.progress.unwrap()["episodesWatched"], json!(19));
+
+            let anime = repo
+                .create_item(&ItemPayload {
+                    title: Some("Аниме".into()),
+                    item_type: Some("anime".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            let updated = repo
+                .update_progress(
+                    &anime.id,
+                    json!({"season": 1, "episode": 12, "seasonCompleted": true}),
+                )
+                .unwrap();
+            assert_eq!(updated.progress.unwrap()["seasonCompleted"], json!(true));
+
+            let video = repo
+                .create_item(&ItemPayload {
+                    title: Some("Видео".into()),
+                    item_type: Some("video".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            let updated = repo
+                .update_progress(
+                    &video.id,
+                    json!({"watched": true, "watchedAt": "2026-12-21T10:00:00Z", "note": "Пересмотр"}),
+                )
+                .unwrap();
+            assert_eq!(updated.progress.unwrap()["note"], json!("Пересмотр"));
+
+            let book = repo
+                .create_item(&ItemPayload {
+                    title: Some("Книга".into()),
+                    item_type: Some("book".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            let updated = repo
+                .update_progress(&book.id, json!({"page": 120, "percent": 34}))
+                .unwrap();
+            assert_eq!(updated.progress.unwrap()["percent"], json!(34));
+
+            // Чужие типу ключи отбрасываются без порчи остальных полей;
+            // значения валидируются на backend, а не только во frontend.
+            let after = repo
+                .update_progress(&created.id, json!({"chapter": 3}))
+                .unwrap();
+            let p = after.progress.unwrap();
+            assert!(p.get("chapter").is_none(), "чужой типу ключ отброшен");
+            assert_eq!(p["watched"], json!(true), "свои поля не тронуты");
+            assert!(repo
+                .update_progress(&game.id, json!({"playStatus": "unknown"}))
+                .is_err());
+            assert!(repo
+                .update_progress(&game.id, json!({"hoursPlayed": -1.0}))
+                .is_err());
+            assert!(repo
+                .update_progress(&manga.id, json!({"volume": -2}))
+                .is_err());
+            assert!(repo
+                .update_progress(&book.id, json!({"percent": 101}))
+                .is_err());
+            assert!(repo
+                .update_progress(&series.id, json!({"season": 0}))
+                .is_err());
+            assert!(repo
+                .update_progress(&series.id, json!({"episodesWatched": -5}))
+                .is_err());
+            // Дата просмотра у непросмотренного фильма несовместима.
+            assert!(repo
+                .update_progress(
+                    &created.id,
+                    json!({"watched": false, "watchedAt": "2026-12-20T20:00:00Z"})
+                )
+                .is_err());
+            // Битая дата отклоняется.
+            assert!(repo
+                .update_progress(
+                    &created.id,
+                    json!({"watched": true, "watchedAt": "не дата"})
+                )
+                .is_err());
+        });
+    }
+
+    /// Этап A: история значимых изменений; повтор того же значения не пишет.
+    #[test]
+    fn progress_history_records_only_significant_changes() {
+        repo_with(|repo| {
+            let book = repo
+                .create_item(&ItemPayload {
+                    title: Some("Книга".into()),
+                    item_type: Some("book".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            repo.update_progress(&book.id, json!({"page": 10})).unwrap();
+            repo.update_progress(&book.id, json!({"page": 42, "percent": 12}))
+                .unwrap();
+            // Повторное сохранение того же значения — не значимое изменение
+            // (дедуп событий тоже срабатывает: событий progress_updated меньше,
+            // чем вызовов, а записей истории — ровно по значимым изменениям).
+            repo.update_progress(&book.id, json!({"page": 42, "percent": 12}))
+                .unwrap();
+            let history = repo.progress_history(&book.id).unwrap();
+            assert_eq!(history.len(), 2, "только реальные изменения");
+            assert!(
+                history[0].changed_at >= history[1].changed_at,
+                "новые сверху"
+            );
+            assert_eq!(history[0].to.as_ref().unwrap()["page"], json!(42));
+            assert_eq!(history[1].from, None, "первое изменение было с пустого");
+
+            // Исправление ошибочного прогресса тоже попадает в историю.
+            repo.update_progress(&book.id, json!({"page": 40})).unwrap();
+            let history = repo.progress_history(&book.id).unwrap();
+            assert_eq!(history.len(), 3);
+            assert_eq!(history[0].from.as_ref().unwrap()["page"], json!(42));
+            assert_eq!(history[0].to.as_ref().unwrap()["page"], json!(40));
+        });
+    }
+
+    /// Этап A: частичное обновление не стирает остальные поля прогресса,
+    /// null очищает конкретное поле.
+    #[test]
+    fn partial_progress_update_merges_and_null_clears() {
+        repo_with(|repo| {
+            let game = repo
+                .create_item(&ItemPayload {
+                    title: Some("Игра".into()),
+                    item_type: Some("game".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            repo.update_progress(
+                &game.id,
+                json!({"playStatus": "playing", "hoursPlayed": 5.0, "note": "начало"}),
+            )
+            .unwrap();
+            let updated = repo
+                .update_progress(&game.id, json!({"hoursPlayed": 8.0}))
+                .unwrap();
+            let p = updated.progress.unwrap();
+            assert_eq!(p["hoursPlayed"], json!(8.0));
+            assert_eq!(
+                p["playStatus"],
+                json!("playing"),
+                "частичное обновление сохраняет остальные поля"
+            );
+            assert_eq!(p["note"], json!("начало"));
+
+            let cleared = repo
+                .update_progress(&game.id, json!({"note": null}))
+                .unwrap();
+            let p = cleared.progress.unwrap();
+            assert!(p.get("note").is_none(), "null очищает поле");
+            assert_eq!(p["playStatus"], json!("playing"));
+        });
+    }
+
+    /// Этап A: смена типа произведения не теряет совместимый прогресс
+    /// и не падает при редактировании карточки.
+    #[test]
+    fn type_change_keeps_compatible_progress() {
+        repo_with(|repo| {
+            let series = repo
+                .create_item(&ItemPayload {
+                    title: Some("Сериал".into()),
+                    item_type: Some("series".into()),
+                    status: Some("in_progress".into()),
+                    priority: Some(2),
+                    ..Default::default()
+                })
+                .unwrap();
+            repo.update_progress(&series.id, json!({"season": 1, "episode": 4}))
+                .unwrap();
+            // Смена типа без явного прогресса: чужие поля отбрасываются.
+            let as_anime = repo
+                .update_item(
+                    &series.id,
+                    &ItemPayload {
+                        item_type: Some("anime".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let p = as_anime.progress.unwrap();
+            assert_eq!(p["season"], json!(1), "совместимый сезон сохранён");
+            assert_eq!(p["episode"], json!(4));
+
+            // Смена на фильм: совместимых полей нет — прогресс очищается
+            // без ошибки валидации, карточка сохраняется.
+            let as_movie = repo
+                .update_item(
+                    &series.id,
+                    &ItemPayload {
+                        item_type: Some("movie".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(as_movie.progress.is_none());
+        });
+    }
+
+    /// Этап A: last_interaction_at обновляется прогрессом, статусом и оценкой.
+    #[test]
+    fn last_interaction_tracks_progress_status_rating() {
+        repo_with(|repo| {
+            let item = repo.create_item(&movie("Кино", &["Драма"])).unwrap();
+            assert!(item.last_interaction_at.is_some(), "ставится при создании");
+            let before = repo
+                .get_item(&item.id)
+                .unwrap()
+                .last_interaction_at
+                .unwrap();
+            repo.update_progress(&item.id, json!({"watched": true}))
+                .unwrap();
+            let after_progress = repo
+                .get_item(&item.id)
+                .unwrap()
+                .last_interaction_at
+                .unwrap();
+            assert!(after_progress >= before);
+            repo.complete_item(&item.id).unwrap();
+            let after_status = repo
+                .get_item(&item.id)
+                .unwrap()
+                .last_interaction_at
+                .unwrap();
+            assert!(after_status >= after_progress);
+            repo.rate_item(&item.id, 8, None).unwrap();
+            let after_rating = repo
+                .get_item(&item.id)
+                .unwrap()
+                .last_interaction_at
+                .unwrap();
+            assert!(after_rating >= after_status);
+        });
+    }
 
     fn movie(title: &str, genres: &[&str]) -> ItemPayload {
         ItemPayload {

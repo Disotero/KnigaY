@@ -44,11 +44,16 @@ const PENALTY_RECENTLY_CHOSEN: f64 = 35.0;
 const PENALTY_RECENTLY_SHOWN: f64 = 12.0;
 /// Дополнительный штраф после «Обновить» для показанного в прошлой выдаче.
 const PENALTY_REFRESH_PUSHOUT: f64 = 18.0;
+/// «Хочу позже» — мягкая отсрочка: заметный, но не жёсткий штраф.
+const PENALTY_WANT_LATER: f64 = 16.0;
+/// Совпадение с нежелательным жанром — прямой штраф (Этап C).
+const PENALTY_DISLIKED_GENRE: f64 = 18.0;
 
 const SKIP_WINDOW_DAYS: i64 = 7;
 const SNOOZE_WINDOW_DAYS: i64 = 14;
 const CHOSEN_WINDOW_DAYS: i64 = 10;
 const SHOWN_WINDOW_DAYS: i64 = 3;
+const WANT_LATER_WINDOW_DAYS: i64 = 10;
 
 /// Жанры, обычно означающие лёгкий просмотр. Настроение сопоставляется
 /// мягко: отсутствие совпадений лишь не даёт бонус, но не фильтрует.
@@ -148,7 +153,9 @@ impl Repository {
             .filter(|t| crate::dto::is_valid_time_of_day(t))
             .filter(|_| prefs.use_time_of_day);
 
-        let scored = score_items(
+        // Франшизные сигналы (Этап E): части начатых/понравившихся франшиз.
+        let franchise_signals = self.franchise_signals().unwrap_or_default();
+        let scored = score_items_with_franchises(
             &items,
             &actions,
             &prefs,
@@ -156,6 +163,8 @@ impl Repository {
             context.mood.as_deref(),
             time_of_day,
             clock.now_utc(),
+            &franchise_signals,
+            false,
         );
 
         let mut sorted: Vec<ScoredItem> = scored.into_iter().filter(|s| s.score >= 0.0).collect();
@@ -173,7 +182,7 @@ impl Repository {
         // допустим: пустая выдача при наличии кандидатов запрещена.
         let target = limit.clamp(1, 8);
         if sorted.len() < target {
-            let hidden_candidates = score_items_relaxed(
+            let hidden_candidates = score_items_with_franchises(
                 &items,
                 &actions,
                 &prefs,
@@ -181,6 +190,8 @@ impl Repository {
                 context.mood.as_deref(),
                 time_of_day,
                 clock.now_utc(),
+                &franchise_signals,
+                true,
             );
             let mut fallback: Vec<ScoredItem> = hidden_candidates;
             fallback.sort_by(|a, b| {
@@ -208,7 +219,7 @@ impl Repository {
         };
         let current_ids: Vec<String> = sorted.iter().map(|s| s.item.id.clone()).collect();
         if refreshed_after_shown && !last_shown.is_empty() && current_ids == last_shown {
-            if let Some(replacement) = score_items_relaxed(
+            if let Some(replacement) = score_items_with_franchises(
                 &items,
                 &actions,
                 &prefs,
@@ -216,6 +227,8 @@ impl Repository {
                 context.mood.as_deref(),
                 time_of_day,
                 clock.now_utc(),
+                &franchise_signals,
+                true,
             )
             .into_iter()
             .filter(|candidate| !current_ids.contains(&candidate.item.id))
@@ -315,6 +328,7 @@ impl Repository {
 /// у которых `snoozedUntil` истёк или отсутствует. Начатые, завершённые,
 /// брошенные и удалённые записи новыми рекомендациями не становятся.
 /// Полные очки — со штрафами разнообразия.
+#[allow(clippy::too_many_arguments)]
 pub fn score_items(
     items: &[MediaItem],
     actions: &[UserAction],
@@ -324,6 +338,33 @@ pub fn score_items(
     time_of_day: Option<&str>,
     now: DateTime<Utc>,
 ) -> Vec<ScoredItem> {
+    score_items_with_franchises(
+        items,
+        actions,
+        prefs,
+        time_minutes,
+        mood,
+        time_of_day,
+        now,
+        &HashMap::new(),
+        false,
+    )
+}
+
+/// Вариация с франшизными сигналами (Этап E): бонусы частям франшиз,
+/// которые пользователь начал или высоко оценил.
+#[allow(clippy::too_many_arguments)]
+pub fn score_items_with_franchises(
+    items: &[MediaItem],
+    actions: &[UserAction],
+    prefs: &Preferences,
+    time_minutes: i64,
+    mood: Option<&str>,
+    time_of_day: Option<&str>,
+    now: DateTime<Utc>,
+    franchise_signals: &HashMap<String, (f64, String)>,
+    relaxed: bool,
+) -> Vec<ScoredItem> {
     score_with_relaxed(
         items,
         actions,
@@ -332,7 +373,8 @@ pub fn score_items(
         mood,
         time_of_day,
         now,
-        false,
+        franchise_signals,
+        relaxed,
     )
 }
 
@@ -355,6 +397,7 @@ pub fn score_items_relaxed(
         mood,
         time_of_day,
         now,
+        &HashMap::new(),
         true,
     )
 }
@@ -371,13 +414,23 @@ fn score_with_relaxed(
     mood: Option<&str>,
     time_of_day: Option<&str>,
     now: DateTime<Utc>,
+    franchise_signals: &HashMap<String, (f64, String)>,
     relaxed: bool,
 ) -> Vec<ScoredItem> {
     let catalog: HashMap<String, &MediaItem> = items.iter().map(|i| (i.id.clone(), i)).collect();
 
+    // «Не показывать это произведение повторно» (Этап C): события hidden
+    // исключают запись из кандидатов рекомендаций навсегда.
+    let hidden_ids: HashSet<String> = actions
+        .iter()
+        .filter(|a| a.action_type == crate::actions::action_type::HIDDEN)
+        .filter_map(|a| a.item_id.clone())
+        .collect();
+
     items
         .iter()
         .filter(|item| eligible_for_recommendation(item, now))
+        .filter(|item| !hidden_ids.contains(&item.id))
         .map(|item| {
             let breakdown = score_one(
                 item,
@@ -388,6 +441,7 @@ fn score_with_relaxed(
                 time_of_day,
                 actions,
                 now,
+                franchise_signals,
                 relaxed,
             );
             let score: f64 = breakdown.iter().map(|(_, v)| *v).sum();
@@ -412,6 +466,24 @@ fn eligible_for_recommendation(item: &MediaItem, now: DateTime<Utc>) -> bool {
     }
 }
 
+/// Эффективные жанровые предпочтения для типа медиа записи (Этап C):
+/// per-type предпочтения перекрывают глобальные, если заданы.
+fn genre_prefs_for_type<'a>(
+    prefs: &'a Preferences,
+    item_type: &str,
+) -> (Vec<&'a String>, Vec<&'a String>) {
+    let type_prefs = prefs.type_genres.get(item_type);
+    let liked: Vec<&String> = match type_prefs {
+        Some(t) if !t.liked.is_empty() => t.liked.iter().collect(),
+        _ => prefs.favorite_genres.iter().collect(),
+    };
+    let disliked: Vec<&String> = match type_prefs {
+        Some(t) if !t.disliked.is_empty() => t.disliked.iter().collect(),
+        _ => prefs.disliked_genres.iter().collect(),
+    };
+    (liked, disliked)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn score_one(
     item: &MediaItem,
@@ -422,32 +494,56 @@ fn score_one(
     time_of_day: Option<&str>,
     actions: &[UserAction],
     now: DateTime<Utc>,
+    franchise_signals: &HashMap<String, (f64, String)>,
     relaxed: bool,
 ) -> Vec<(String, f64)> {
     let mut parts: Vec<(String, f64)> = Vec::new();
+    let weights = prefs.recommendation_weights.clone().unwrap_or_default();
 
-    // 1. Любимые жанры: до 30, по 10 за совпадение.
-    let favorite: std::collections::HashSet<&str> =
-        prefs.favorite_genres.iter().map(String::as_str).collect();
+    // 1. Любимые жанры (per-type перекрывают глобальные): до 30, по 10 за совпадение.
+    let (liked_genres, disliked_genres) = genre_prefs_for_type(prefs, &item.item_type);
+    let liked_lower: std::collections::HashSet<String> =
+        liked_genres.iter().map(|g| g.to_lowercase()).collect();
     let genre_matches = item
         .genres
         .iter()
-        .filter(|g| favorite.contains(g.to_lowercase().as_str()) || favorite.contains(g.as_str()))
+        .filter(|g| liked_lower.contains(&g.to_lowercase()))
         .count() as f64;
     parts.push((
         "favorite_genre".into(),
-        (genre_matches * 10.0).min(WEIGHT_FAVORITE_GENRE),
+        ((genre_matches * 10.0).min(WEIGHT_FAVORITE_GENRE)) * weights.genre,
     ));
 
+    // 1b. Нежелательные жанры (per-type или глобальные): штраф за каждое совпадение.
+    let disliked_lower: std::collections::HashSet<String> =
+        disliked_genres.iter().map(|g| g.to_lowercase()).collect();
+    let disliked_matches = item
+        .genres
+        .iter()
+        .filter(|g| disliked_lower.contains(&g.to_lowercase()))
+        .count() as f64;
+    if disliked_matches > 0.0 {
+        parts.push((
+            "disliked_genre".into(),
+            -(disliked_matches * PENALTY_DISLIKED_GENRE),
+        ));
+    }
+
     // 2. История оценок по жанрам и типам этой записи: до 25.
-    parts.push(("history".into(), history_score(item, catalog, actions)));
+    parts.push((
+        "history".into(),
+        history_score(item, catalog, actions) * weights.history,
+    ));
 
     // 3. Свободное время: точное попадание — полный вес, перебор — плавный штраф.
-    parts.push(("time_fit".into(), time_fit_score(item, time_minutes)));
+    parts.push((
+        "time_fit".into(),
+        time_fit_score(item, time_minutes) * weights.time,
+    ));
 
     // 4. Любимый тип: до 10.
     let type_bonus = if prefs.favorite_types.iter().any(|t| t == &item.item_type) {
-        WEIGHT_FAVORITE_TYPE
+        WEIGHT_FAVORITE_TYPE * weights.favorite_type
     } else {
         0.0
     };
@@ -458,7 +554,7 @@ fn score_one(
         3 => WEIGHT_PRIORITY,
         2 => WEIGHT_PRIORITY * 0.6,
         _ => WEIGHT_PRIORITY * 0.3,
-    };
+    } * weights.priority;
     parts.push(("priority".into(), priority_score));
 
     // 6. Время суток: до 5. Настроение — отдельным весом ниже.
@@ -482,12 +578,18 @@ fn score_one(
     let mut mood_score: f64 = 0.0;
     if let Some(mood) = mood.filter(|m| crate::dto::is_valid_mood(m)) {
         if mood_matches(item, mood) {
-            mood_score += WEIGHT_MOOD;
+            mood_score += WEIGHT_MOOD * weights.mood;
         } else {
-            mood_score -= MOOD_MISMATCH_PENALTY;
+            mood_score -= MOOD_MISMATCH_PENALTY * weights.mood;
         }
     }
     parts.push(("mood".into(), mood_score));
+
+    // 7b. Франшизный сигнал (Этап E): часть франшизы, которую пользователь
+    // начал или высоко оценил, получает подтверждённый расчётом бонус.
+    if let Some((boost, _reason)) = franchise_signals.get(&item.id) {
+        parts.push(("franchise".into(), *boost));
+    }
 
     // Штрафы разнообразия (могут опустить score ниже нуля → запись не показывается).
     if let Some(penalty) = recency_penalty(item, actions, now, relaxed) {
@@ -532,12 +634,14 @@ fn history_score(
         let is_positive = match (action.action_type.as_str(), rating_value) {
             ("rated", Some(r)) => (8..=10).contains(&r),
             ("started", _) | ("completed", _) | ("chosen", _) => true,
+            // Явная обратная связь «понравилось» (Этап C) — сильный сигнал.
+            ("liked", _) => true,
             _ => false,
         };
         let is_negative = matches!(
             (action.action_type.as_str(), rating_value),
             ("rated", Some(r)) if (1..=4).contains(&r)
-        );
+        ) || action.action_type.as_str() == "disliked";
         if !is_positive && !is_negative {
             continue;
         }
@@ -667,6 +771,7 @@ fn recency_penalty(
     let mut latest_shown: Option<DateTime<Utc>> = None;
     let mut latest_refresh: Option<DateTime<Utc>> = None;
     let mut latest_refresh_for_item: Option<DateTime<Utc>> = None;
+    let mut latest_want_later: Option<DateTime<Utc>> = None;
 
     for action in actions {
         let Some(created) = parse_ts(&action.created_at) else {
@@ -691,6 +796,9 @@ fn recency_penalty(
             }
             action_type::SNOOZED if refers_to_item => {
                 latest_snooze = latest_snooze.max(Some(created));
+            }
+            action_type::WANT_LATER if refers_to_item => {
+                latest_want_later = latest_want_later.max(Some(created));
             }
             action_type::CHOSEN if refers_to_item => {
                 latest_chosen = latest_chosen.max(Some(created));
@@ -727,6 +835,7 @@ fn recency_penalty(
     let mut penalty = 0.0;
     penalty -= PENALTY_RECENT_SKIP * decay(latest_skip, SKIP_WINDOW_DAYS);
     penalty -= PENALTY_RECENT_SNOOZE * decay(latest_snooze, SNOOZE_WINDOW_DAYS);
+    penalty -= PENALTY_WANT_LATER * decay(latest_want_later, WANT_LATER_WINDOW_DAYS);
     penalty -= PENALTY_RECENTLY_CHOSEN * decay(latest_chosen, CHOSEN_WINDOW_DAYS);
     if !relaxed {
         penalty -= PENALTY_RECENTLY_SHOWN * decay(latest_shown, SHOWN_WINDOW_DAYS);
@@ -770,13 +879,37 @@ fn reason_from(
         .map(|(_, v)| *v)
         .unwrap_or(0.0);
 
+    // Франшизный сигнал — подтверждённая расчётом причина (Этап E).
+    let franchise_part = breakdown
+        .iter()
+        .find(|(k, _)| k == "franchise")
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0);
+
+    let history_part = breakdown
+        .iter()
+        .find(|(k, _)| k == "history")
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0);
+
+    if franchise_part >= 12.0 {
+        return "Продолжает начатую франшизу".into();
+    }
+    if franchise_part >= 8.0 {
+        return "Часть франшизы, которая тебе понравилась".into();
+    }
+
     // Настроение заявлено и совпало — это первая причина в объяснении:
     // пользователь должен видеть, что выбор настроения влияет на подборку.
-    if mood_part >= WEIGHT_MOOD {
+    if mood_part >= WEIGHT_MOOD * 0.9 {
         return "Подобрано под настроение".into();
     }
     if time_part >= 15.0 && item.runtime.is_some() {
         return "Подходит под выбранное время".into();
+    }
+    // Причина подтверждается расчётом: вклад истории действительно высокий.
+    if history_part >= 10.0 && matched.is_empty() {
+        return "Похоже на то, что ты высоко оценивал".into();
     }
     if !matched.is_empty() {
         return format!(
