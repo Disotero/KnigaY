@@ -2014,3 +2014,72 @@ html.tauri .app-window {
   width: 16px;
   height: 16px;
 }
+
+/* ---- План (Этап D) ---- */
+.plan-entry {
+  align-items: center;
+}
+.plan-mark {
+  display: inline-block;
+  width: 14px;
+  color: var(--accent, #d9a441);
+}
+.plan-done {
+  opacity: 0.62;
+}
+.plan-done .plan-mark {
+  color: #7dc98f;
+}
+
+/* ---- Статистика (Этап F) ---- */
+.stat-genre {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 13px;
+}
+.stat-genre span {
+  width: 92px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+.stat-genre b {
+  min-width: 22px;
+  text-align: right;
+}
+.stat-bar {
+  flex: 1;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.stat-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent, #d9a441), #b9852f);
+  border-radius: 4px;
+}
+.section-title {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  opacity: 0.55;
+  margin: 4px 0 2px;
+}
+
+/* ---- Навигация на 6 вкладок ---- */
+.bottom-nav .nav-item span:last-child {
+  font-size: 10px;
+}
+.bottom-nav .nav-item {
+  min-width: 0;
+  padding: 6px 4px;
+}
+
+/* ---- Франшизы (Этап E) ---- */
+.franchise-part {
+  align-items: center;
+}
