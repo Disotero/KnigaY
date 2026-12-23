@@ -149,12 +149,11 @@ fn all_tauri_command_bodies_run_against_core() {
 
     // generate_plan / save_plan / list_plans / update_plan / delete_plan (Этап D):
     // payload в формате frontend api.js (camelCase PlanEntry).
-    let plan_input: myshelf_core::dto::PlanGenerateInput =
-        serde_json::from_value(json!({
-            "timeMinutes": 120, "date": "2026-12-25",
-            "mood": null, "types": ["movie"], "count": 3
-        }))
-        .expect("PlanGenerateInput разбирается из camelCase JSON");
+    let plan_input: myshelf_core::dto::PlanGenerateInput = serde_json::from_value(json!({
+        "timeMinutes": 120, "date": "2026-12-25",
+        "mood": null, "types": ["movie"], "count": 3
+    }))
+    .expect("PlanGenerateInput разбирается из camelCase JSON");
     let suggestions = repo.generate_plan(&plan_input).unwrap();
     let _ = suggestions;
     let plan_entry: myshelf_core::dto::PlanEntry = serde_json::from_value(json!({
@@ -162,7 +161,12 @@ fn all_tauri_command_bodies_run_against_core() {
     }))
     .expect("PlanEntry разбирается из camelCase JSON");
     let plan = repo
-        .save_plan("Контракт", "2026-12-25", &plan_input, std::slice::from_ref(&plan_entry))
+        .save_plan(
+            "Контракт",
+            "2026-12-25",
+            &plan_input,
+            std::slice::from_ref(&plan_entry),
+        )
         .unwrap();
     let listed_plans = repo.list_plans().unwrap();
     assert_eq!(listed_plans.len(), 1);
@@ -206,16 +210,14 @@ fn all_tauri_command_bodies_run_against_core() {
 
     // Умные коллекции (Этап G): правила из camelCase JSON.
     let smart = repo
-        .create_smart_collection(&serde_json::from_value::<
-            myshelf_core::dto::SmartCollectionInput,
-        >(
-            json!({
+        .create_smart_collection(
+            &serde_json::from_value::<myshelf_core::dto::SmartCollectionInput>(json!({
                 "name": "Контракт-умная",
                 "description": null,
                 "rules": { "statuses": ["want"], "unwatched": true }
-            })
+            }))
+            .unwrap(),
         )
-        .unwrap())
         .unwrap();
     let _ = repo.get_smart_collection_items(&smart.id).unwrap();
     assert!(!repo.list_smart_collections().unwrap().is_empty());

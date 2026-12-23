@@ -308,29 +308,29 @@ fn delete_franchise(state: State<AppState>, id: String) -> Result<bool> {
 #[tauri::command]
 fn add_item_to_franchise(
     state: State<AppState>,
-    franchiseId: String,
-    itemId: String,
-    officialPosition: Option<i64>,
+    franchise_id: String,
+    item_id: String,
+    official_position: Option<i64>,
 ) -> Result<()> {
-    repo(&state)?.add_item_to_franchise(&franchiseId, &itemId, officialPosition)
+    repo(&state)?.add_item_to_franchise(&franchise_id, &item_id, official_position)
 }
 
 #[tauri::command]
 fn remove_item_from_franchise(
     state: State<AppState>,
-    franchiseId: String,
-    itemId: String,
+    franchise_id: String,
+    item_id: String,
 ) -> Result<()> {
-    repo(&state)?.remove_item_from_franchise(&franchiseId, &itemId)
+    repo(&state)?.remove_item_from_franchise(&franchise_id, &item_id)
 }
 
 #[tauri::command]
 fn reorder_franchise(
     state: State<AppState>,
-    franchiseId: String,
-    itemIds: Vec<String>,
+    franchise_id: String,
+    item_ids: Vec<String>,
 ) -> Result<()> {
-    repo(&state)?.reorder_franchise(&franchiseId, &itemIds)
+    repo(&state)?.reorder_franchise(&franchise_id, &item_ids)
 }
 
 #[tauri::command]
@@ -355,11 +355,11 @@ fn generate_plan(
 fn save_plan(
     state: State<AppState>,
     title: String,
-    planDate: String,
+    plan_date: String,
     input: myshelf_core::dto::PlanGenerateInput,
     entries: Vec<myshelf_core::dto::PlanEntry>,
 ) -> Result<myshelf_core::dto::Plan> {
-    repo(&state)?.save_plan(&title, &planDate, &input, &entries)
+    repo(&state)?.save_plan(&title, &plan_date, &input, &entries)
 }
 
 #[tauri::command]
