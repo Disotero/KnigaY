@@ -1110,7 +1110,7 @@ const STAT_PERIODS = [
 
 async function renderStats() {
   view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Статистика</h1><div class="page-caption">Только реальные данные — без выдуманных часов</div></div></div>
-  <div class="chip-row">${STAT_PERIODS.map(([v, l]) => `<button class="chip ${state.statsPeriod === v ? "active" : ""}" data-action="stats-period" data-value="${v}">${l}</button>`).join("")}</div>
+  <div class="chip-row stats-periods">${STAT_PERIODS.map(([v, l]) => `<button class="chip ${state.statsPeriod === v ? "active" : ""}" data-action="stats-period" data-value="${v}">${l}</button>`).join("")}</div>
   <div id="stats-body"><div class="loading">Считаем…</div></div>`;
   let stats;
   try {
@@ -1136,10 +1136,12 @@ async function renderStats() {
     0,
   );
   box.innerHTML = `
-  <div class="stats-grid"><div class="stat-box"><strong>${stats.totalCompleted}</strong><span>Завершено за период</span></div>
-  <div class="stat-box"><strong>${stats.watchedMovies}</strong><span>Фильмов просмотрено</span></div></div>
-  <div class="stats-grid stats-second"><div class="stat-box"><strong>${stats.booksFinished}</strong><span>Книг прочитано</span></div>
-  <div class="stat-box"><strong>${stats.gamesCompleted}</strong><span>Игр пройдено</span></div></div>
+  <div class="stats-grid stats-tiles">
+    <div class="stat-box"><strong>${stats.totalCompleted}</strong><span>Завершено за период</span></div>
+    <div class="stat-box"><strong>${stats.watchedMovies}</strong><span>Фильмов просмотрено</span></div>
+    <div class="stat-box"><strong>${stats.booksFinished}</strong><span>Книг прочитано</span></div>
+    <div class="stat-box"><strong>${stats.gamesCompleted}</strong><span>Игр пройдено</span></div>
+  </div>
   ${typeCounts.length ? `<section class="section"><h3 class="section-title">ЗАВЕРШЕНИЯ ПО ТИПАМ</h3>${typeCounts.map(([type, count]) => `<div class="setting-row"><div>${esc(typeLabel(type))}</div><span class="chip active">${count}</span></div>`).join("")}</section>` : ""}
   ${
     stats.genreDistribution?.length
@@ -1147,7 +1149,7 @@ async function renderStats() {
           .slice(0, 8)
           .map(
             (g) =>
-              `<div class="stat-genre"><span>${esc(g.genre)}</span><div class="stat-bar"><i style="width:${Math.max(6, (g.count * 100) / maxGenre)}%"></i></div><b>${g.count}</b></div>`,
+              `<div class="stat-genre"><span title="${esc(g.genre)}">${esc(g.genre)}</span><div class="stat-bar"><i style="width:${Math.max(6, (g.count * 100) / maxGenre)}%"></i></div><b>${g.count}</b></div>`,
           )
           .join("")}</section>`
       : ""

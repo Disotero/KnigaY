@@ -2083,3 +2083,57 @@ html.tauri .app-window {
 .franchise-part {
   align-items: center;
 }
+
+/* ---- Статистика (Этап F): воздух и ровный ритм ---- */
+/* Скоуп по #stats-body: профиль и другие страницы со .stats-grid не меняются. */
+#stats-body .stats-grid {
+  gap: 10px;
+  margin-top: 14px;
+}
+#stats-body .stat-box {
+  padding: 16px 15px 14px;
+  border-radius: 10px;
+}
+#stats-body .stat-box strong {
+  font-size: 24px;
+  line-height: 1.1;
+}
+#stats-body .stat-box span {
+  font-size: 10px;
+  margin-top: 6px;
+}
+#stats-body .section {
+  margin: 28px 0 0;
+}
+#stats-body .section-title {
+  margin: 0 0 12px;
+  opacity: 0.6;
+}
+#stats-body .setting-row {
+  padding: 12px 1px;
+}
+#stats-body .setting-row:last-child {
+  border-bottom: none;
+}
+#stats-body .stat-genre {
+  gap: 12px;
+  margin: 11px 0;
+}
+#stats-body .stat-genre span {
+  flex: 0 0 150px;
+  width: auto;
+}
+#stats-body .stat-genre b {
+  min-width: 26px;
+}
+#stats-body .stat-bar {
+  height: 10px;
+  border-radius: 5px;
+}
+#stats-body .stat-bar i {
+  border-radius: 5px;
+}
+.stats-periods {
+  margin-bottom: 6px;
+}
+
