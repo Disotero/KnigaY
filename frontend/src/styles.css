@@ -2171,7 +2171,9 @@ html.tauri .app-window {
   place-items: center;
   width: 44px;
   height: 44px;
-  margin-top: -14px;
+  /* Подъём -6px: кнопка приподнята, но группа «кнопка + подпись» остаётся
+     выровненной по вертикальному центру бара вместе с соседними пунктами. */
+  margin-top: -6px;
   border-radius: 50%;
   background: linear-gradient(145deg, #f0913f, #d96f2a);
   color: #1a1208;
