@@ -148,6 +148,10 @@ const ICON_PATHS = {
   book: '<path d="M12 7c-2-2-5-3-9-2v14c4-1 7 0 9 2m0-14c2-2 5-3 9-2v14c-4-1-7 0-9 2m0-14v14"/>',
   play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  calendar:
+    '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
+  folder:
+    '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 };
 // Дата «YYYY-MM-DD» из RFC 3339 для input[type=date]; пусто — без даты.
 function dateOnly(raw) {
@@ -388,11 +392,20 @@ async function refreshStatsOnly() {
   }
 }
 function setNav() {
+  // Дочерние страницы подсвечивают родительский пункт меню: План и
+  // Коллекции открываются из «Продолжить», Полка и её разделы — из «Моё».
+  const parentFor = {
+    plan: "progress",
+    collections: "progress",
+    franchise: "progress",
+    library: "home",
+    events: "home",
+    stats: "home",
+  };
+  const current = parentFor[state.page] || state.page;
   bottomNav
     .querySelectorAll(".nav-item")
-    .forEach((b) =>
-      b.classList.toggle("active", b.dataset.page === state.page),
-    );
+    .forEach((b) => b.classList.toggle("active", b.dataset.page === current));
 }
 
 // Плавное появление страницы и каскад карточек. Анимация происходит
@@ -1244,7 +1257,13 @@ function openFranchiseAddModal(franchiseId) {
 }
 
 async function renderProgress() {
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты начал и не закончил — в одном месте</div></div></div><div id="continue-list"><div class="loading">Загружаем…</div></div>
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты начал и не закончил — в одном месте</div></div></div>
+  <div class="quick-links">
+    <button class="quick-link" data-action="go-plan">${uiIcon("calendar", 15)}<span>План</span></button>
+    <button class="quick-link" data-action="go-library">${uiIcon("book", 15)}<span>Полка</span></button>
+    <button class="quick-link" data-action="go-collections">${uiIcon("folder", 15)}<span>Коллекции</span></button>
+  </div>
+  <div id="continue-list"><div class="loading">Загружаем…</div></div>
   <section class="section">${sectionHead("Недавно завершено", "go-completed")}${horizontalCards(state.items.filter((x) => x.status === "completed").slice(0, 6))}</section>`;
   let entries = [];
   let error = "";
@@ -1418,9 +1437,9 @@ function renderProfile() {
         `<button class="chip ${(state.prefTypeScope || "all") === v ? "active" : ""}" data-action="pref-type" data-value="${v}">${l}</button>`,
     )
     .join("")}</div>
-  <div class="chip-row" style="margin-top:8px">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div>
-  <div class="chip-row" style="margin-top:6px"><b style="margin-right:6px;opacity:.7;font-size:11px">НЕЖЕЛАТЕЛЬНЫЕ:</b>${genres.map((g) => `<button class="chip ${(disliked || []).includes(g) ? "active" : ""}" data-action="dislike-genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div>
-  <div class="section-sub" style="margin-top:7px">Выбранный сверху тип сохраняет вкусы отдельно: серьёзные книги и лёгкие комедии в кино не мешают друг другу. «Все типы» — общие настройки.</div></div>
+  <div class="chip-row pref-genres">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div>
+  <div class="pref-disliked"><div class="pref-label">Нежелательные жанры</div><div class="chip-row">${genres.map((g) => `<button class="chip ${(disliked || []).includes(g) ? "active" : ""}" data-action="dislike-genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div></div>
+  <div class="section-sub pref-note">Выбранный сверху тип сохраняет вкусы отдельно: серьёзные книги и лёгкие комедии в кино не мешают друг другу. «Все типы» — общие настройки.</div></div>
   <div class="settings-group"><h3>ВЕСА ФАКТОРОВ РЕКОМЕНДАЦИЙ</h3><div class="form-grid">${[
     ["genre", "Жанры"],
     ["history", "История"],
@@ -1958,6 +1977,12 @@ async function handleClick(e) {
       await render();
     } else if (action === "go-events") {
       state.page = "events";
+      await render();
+    } else if (action === "go-plan") {
+      state.page = "plan";
+      await render();
+    } else if (action === "go-collections") {
+      state.page = "collections";
       await render();
     } else if (action === "go-stats") {
       state.page = "stats";

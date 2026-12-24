@@ -1968,13 +1968,39 @@ html.tauri .app-window {
 }
 
 /* ---- Раздел «Продолжить» (Этап B) ---- */
+/* Сетка вместо flex-строки: заголовок не сжимается кнопками, действия
+   живут на своей строке под информацией, выровненной по колонке текста. */
 .continue-row {
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 53px minmax(150px, 1fr) auto;
+  grid-template-areas:
+    "cover info chevron"
+    "actions actions actions";
+  align-items: center;
   gap: 10px;
 }
+.continue-row .cover {
+  grid-area: cover;
+  align-self: start;
+}
 .continue-row .progress-info {
-  flex: 1;
+  grid-area: info;
+  align-self: center;
   min-width: 0;
+}
+.continue-row .progress-info b {
+  font-size: 13px;
+}
+.continue-row .progress-info small {
+  font-size: 11px;
+}
+.continue-row .continue-actions {
+  grid-area: actions;
+  margin-top: 2px;
+}
+.continue-row .chevron {
+  grid-area: chevron;
+  align-self: center;
 }
 .continue-when {
   display: block;
@@ -1993,7 +2019,6 @@ html.tauri .app-window {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  margin-top: 8px;
   width: 100%;
 }
 .continue-actions .btn {
@@ -2135,5 +2160,80 @@ html.tauri .app-window {
 }
 .stats-periods {
   margin-bottom: 6px;
+}
+
+/* ---- Навигация: три пункта, «Продолжить» в центре ---- */
+.nav-item.nav-center {
+  padding-top: 2px;
+}
+.nav-center-btn {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-top: -14px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #f0913f, #d96f2a);
+  color: #1a1208;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.45),
+    0 2px 10px rgba(231, 123, 63, 0.28);
+}
+.nav-center-btn svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.nav-item.nav-center.active {
+  color: #f0c49b;
+}
+.nav-item.nav-center.active .nav-center-btn {
+  background: linear-gradient(145deg, #f6a459, #e07f33);
+}
+
+/* ---- Быстрые ссылки в «Продолжить»: План, Полка, Коллекции ---- */
+.quick-links {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 14px;
+  flex-wrap: wrap;
+}
+.quick-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+.quick-link:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-soft);
+}
+
+/* ---- Жанровые предпочтения профиля: ровные ряды чипов ---- */
+.pref-genres {
+  margin-top: 10px;
+}
+.pref-label {
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 12px 0 8px;
+  font-weight: 600;
+}
+.pref-note {
+  margin-top: 10px;
 }
 
