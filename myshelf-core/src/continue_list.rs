@@ -39,24 +39,19 @@ impl Repository {
     }
 }
 
-/// Продолжение достойна запись в процессе, на паузе; игра — ещё и по
-/// незавершённому статусу прохождения (даже если библиотечный статус
-/// want: игра «идёт», пользователь возвращается к ней).
+/// Статус библиотеки важнее старого прогресса. Для игр из «Хочу»
+/// также учитываем уже начатое прохождение.
 fn continue_worthy(item: &MediaItem) -> bool {
-    match item.item_type.as_str() {
-        "game" => {
-            if matches!(item.status.as_str(), "in_progress" | "paused") {
-                return true;
-            }
-            matches!(
-                item.progress
-                    .as_ref()
-                    .and_then(|p| p.get("playStatus"))
-                    .and_then(|v| v.as_str()),
-                Some("playing") | Some("on_hold")
-            )
-        }
-        _ => matches!(item.status.as_str(), "in_progress" | "paused"),
+    match item.status.as_str() {
+        "in_progress" | "paused" => true,
+        "want" if item.item_type == "game" => matches!(
+            item.progress
+                .as_ref()
+                .and_then(|p| p.get("playStatus"))
+                .and_then(|v| v.as_str()),
+            Some("playing") | Some("on_hold")
+        ),
+        _ => false,
     }
 }
 
@@ -207,6 +202,21 @@ pub mod tests {
             status: Some("want".into()),
             priority: Some(2),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn old_game_progress_does_not_override_library_status() {
+        let repo = repo_with(|_| {});
+        let mut game = repo.create_item(&payload("Игра", "game")).unwrap();
+        for progress in ["playing", "on_hold"] {
+            game.progress = Some(json!({"playStatus": progress}));
+            for status in ["completed", "dropped", "deferred"] {
+                game.status = status.into();
+                assert!(!super::continue_worthy(&game), "{status} / {progress}");
+            }
+            game.status = "want".into();
+            assert!(super::continue_worthy(&game));
         }
     }
 

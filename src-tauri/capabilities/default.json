@@ -1,13 +1,16 @@
 {
   "$schema": "gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Основные возможности окна MyShelf",
+  "description": "Основные возможности окна KnigaY",
   "windows": [
     "main"
   ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-minimize",
     "core:window:allow-set-title",
     "core:event:default",
     "updater:default",

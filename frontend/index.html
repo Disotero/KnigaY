@@ -3,25 +3,38 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#111214">
+  <meta name="color-scheme" content="light dark">
   <title>KnigaY</title>
   <link rel="icon" type="image/svg+xml" href="./assets/knigay-mark.svg">
   <link rel="stylesheet" href="./src/styles.css">
 </head>
 <body>
-  <div class="desktop-stage">
-    <div class="app-window" id="app">
-      <div class="window-drag-strip" data-tauri-drag-region aria-hidden="true"></div>
-      <div id="view" class="view" aria-live="polite"></div>
-      <nav class="bottom-nav" id="bottom-nav" aria-label="Основная навигация">
-        <button class="nav-item active" data-page="home"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></span><span>Для тебя</span></button>
-        <button class="nav-item nav-center" data-page="progress"><span class="nav-center-btn" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg></span><span>Продолжить</span></button>
-        <button class="nav-item" data-page="profile"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 21c.7-4.1 3.1-6 7-6s6.3 1.9 7 6"/></svg></span><span>Профиль</span></button>
-      </nav>
-      <!-- Внутри окна приложения: модалки в браузерном preview накрывают
-           именно «телефон», а не весь экран — как в настоящем Tauri-режиме. -->
-      <div id="modal-root"></div>
-    </div>
+  <div class="app-window" id="app">
+    <header class="app-bar" data-tauri-drag-region>
+      <div class="app-brand" data-tauri-drag-region><img src="./assets/knigay-mark.svg" width="25" height="25" alt="">KnigaY</div>
+      <div class="app-actions">
+        <button type="button" class="btn app-search" data-action="search" aria-label="Поиск по полке" title="Поиск по полке (Ctrl+K)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><span>Поиск</span>
+        </button>
+        <button type="button" class="btn btn-primary app-add" data-action="add" aria-label="Добавить" title="Добавить">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Добавить</span>
+        </button>
+      </div>
+      <div class="window-actions" aria-label="Управление окном">
+        <button type="button" class="window-action" data-window="minimize" aria-label="Свернуть" title="Свернуть"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14h12"/></svg></button>
+        <button type="button" class="window-action" data-window="toggleMaximize" aria-label="Развернуть или восстановить" title="Развернуть или восстановить"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button type="button" class="window-action" data-window="close" aria-label="Закрыть приложение" title="Закрыть приложение"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+    </header>
+    <nav class="workspace-nav" id="workspace-nav" aria-label="Основная навигация">
+      <button class="nav-item active" data-page="home" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8 14.5 9l6.7 3-6.7 3-2.5 6.2L9.5 15l-6.7-3 6.7-3z"/></svg><span>Подборка</span></button>
+      <button class="nav-item" data-page="library"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h4v16H4zm4 0h4v16H8zm6.2 1.1 3.2-1 5 15-3.3 1zM3 20h19"/></svg><span>Полка</span></button>
+      <button class="nav-item" data-page="progress"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg><span>Продолжить</span></button>
+      <button class="nav-item" data-page="collections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Коллекции</span></button>
+      <button class="nav-item" data-page="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg><span>Настройки</span></button>
+    </nav>
+    <main id="view" class="view" tabindex="-1"></main>
+    <div id="modal-root"></div>
   </div>
   <div class="toast" id="toast" role="status"></div>
   <script type="module" src="./src/app.js"></script>

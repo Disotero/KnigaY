@@ -1,9 +1,26 @@
-import { api, errorMessage } from "./api.js";
+import { api, errorMessage, continuePercent, continueSummary } from "./api.js";
 
-// В настоящем Tauri-окне «телефон» занимает всё окно: страница не должна
-// рисовать рамку-обводку и тень из браузерного preview. Класс ставится
-// до первой отрисовки (module-скрипт исполняется до первого paint).
 if (api.isTauri()) document.documentElement.classList.add("tauri");
+
+const themeKey = "knigay.theme";
+const themes = { system: "Системная", dark: "Тёмная", light: "Светлая" };
+function applyTheme(value) {
+  const theme = Object.hasOwn(themes, value) ? value : "system";
+  document.documentElement.dataset.theme = theme;
+  return theme;
+}
+let theme = "system";
+try {
+  theme = applyTheme(localStorage.getItem(themeKey));
+} catch {
+  applyTheme(theme);
+}
+
+function localDate() {
+  const date = new Date();
+  const day = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return day.toISOString().slice(0, 10);
+}
 
 const TYPE_LABELS = {
   movie: "Фильм",
@@ -56,6 +73,7 @@ const state = {
   mood: "any",
   libraryType: "all",
   libraryStatus: "all",
+  libraryView: "grid",
   query: "",
   sort: "added",
   selectedItem: null,
@@ -76,9 +94,7 @@ const state = {
   eventDraft: null,
   modalCalendar: null,
   rating: 0,
-  loading: false,
   isDemo: false,
-  eventsLoaded: false,
   collections: [],
   collectionPage: null,
   collectionDraft: null,
@@ -102,7 +118,7 @@ const state = {
     mood: "any",
     types: [],
     count: 3,
-    date: new Date().toISOString().slice(0, 10),
+    date: localDate(),
   },
   planSuggestions: [],
   planLoading: false,
@@ -118,13 +134,11 @@ const state = {
   prefTypeScope: "all",
   // Статистика (Этап F): выбранный период.
   statsPeriod: "month",
-  statsDetailed: null,
-  statsLoading: false,
-  statsError: "",
 };
 const view = document.getElementById("view");
 const modalRoot = document.getElementById("modal-root");
-const bottomNav = document.getElementById("bottom-nav");
+const workspaceNav = document.getElementById("workspace-nav");
+const appBar = document.querySelector(".app-bar");
 
 // Список значений из строки через запятую (поля правил умных коллекций).
 function splitChips(id) {
@@ -169,7 +183,12 @@ function typeLabel(type) {
   return TYPE_LABELS[type] || "Произведение";
 }
 function statusLabel(status) {
-  return STATUS_LABELS[status] || status;
+  return STATUS_LABELS[status] || status || "";
+}
+function itemCount(count) {
+  const total = Number(count) || 0;
+  const form = new Intl.PluralRules("ru").select(total);
+  return `${total} ${form === "one" ? "произведение" : form === "few" ? "произведения" : "произведений"}`;
 }
 function formatRuntime(item) {
   if (item.runtime) {
@@ -282,9 +301,10 @@ function notifyWithAction(message, actionLabel, onAction) {
 function confirmDialog(text, confirmLabel = "Удалить") {
   return new Promise((resolve) => {
     const backdrop = document.createElement("div");
+    const opener = document.activeElement;
     backdrop.className = "modal-backdrop show";
-    backdrop.innerHTML = `<div class="modal confirm-modal" role="alertdialog" aria-modal="true">
-      <p class="confirm-text">${esc(text)}</p>
+    backdrop.innerHTML = `<div class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-text">
+      <p class="confirm-text" id="confirm-text">${esc(text)}</p>
       <div class="form-actions">
         <button type="button" class="btn" data-x="no">Отмена</button>
         <button type="button" class="btn btn-danger" data-x="yes">${esc(confirmLabel)}</button>
@@ -294,23 +314,25 @@ function confirmDialog(text, confirmLabel = "Удалить") {
       if (e.target === backdrop || e.target.closest("[data-x]")) {
         const yes = e.target.closest?.('[data-x="yes"]');
         backdrop.remove();
+        opener?.focus({ preventScroll: true });
         resolve(Boolean(yes));
       }
     });
     document.body.appendChild(backdrop);
-    backdrop.querySelector('[data-x="yes"]')?.focus();
+    backdrop.querySelector('[data-x="no"]')?.focus();
   });
 }
 
 // Встроенный однострочный ввод (переименование тега/коллекции).
 function promptDialog(title, initial = "") {
   return new Promise((resolve) => {
+    const opener = document.activeElement;
     const backdrop = document.createElement("div");
     backdrop.className = "modal-backdrop show";
-    backdrop.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
-      <div class="modal-head"><h2>${esc(title)}</h2></div>
+    backdrop.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="prompt-title">
+      <div class="modal-head"><h2 id="prompt-title">${esc(title)}</h2></div>
       <form id="prompt-form">
-        <div class="field full"><input name="value" class="dialog-input" value="${esc(initial)}" maxlength="80" autofocus></div>
+        <div class="field full"><input name="value" aria-labelledby="prompt-title" class="dialog-input" value="${esc(initial)}" maxlength="80" autofocus></div>
         <div class="form-actions">
           <button type="button" class="btn" data-x="no">Отмена</button>
           <button type="submit" class="btn btn-primary">Сохранить</button>
@@ -319,6 +341,7 @@ function promptDialog(title, initial = "") {
     </div>`;
     const done = (value) => {
       backdrop.remove();
+      opener?.focus({ preventScroll: true });
       resolve(value);
     };
     backdrop.querySelector("form").addEventListener("submit", (e) => {
@@ -339,16 +362,6 @@ function promptDialog(title, initial = "") {
 function timeOfDay() {
   const h = new Date().getHours();
   return h < 6 ? "ночь" : h < 12 ? "утро" : h < 18 ? "день" : "вечер";
-}
-function greeting() {
-  const h = new Date().getHours();
-  return h < 6
-    ? "Доброй ночи"
-    : h < 12
-      ? "Доброе утро"
-      : h < 18
-        ? "Добрый день"
-        : "Добрый вечер";
 }
 function getItem(id) {
   return state.items.find((x) => x.id === id);
@@ -384,61 +397,41 @@ function patchProgressRows(item) {
     }
   }
 }
-async function refreshStatsOnly() {
-  try {
-    state.stats = await api.getStats();
-  } catch {
-    // Сводка обновится при следующей полной синхронизации.
-  }
-}
 function setNav() {
-  // Дочерние страницы подсвечивают родительский пункт меню: План и
-  // Коллекции открываются из «Продолжить», Полка и её разделы — из «Моё».
   const parentFor = {
     plan: "progress",
-    collections: "progress",
-    franchise: "progress",
-    library: "home",
+    franchise: "collections",
     events: "home",
     stats: "home",
+    recHistory: "profile",
   };
-  const current = parentFor[state.page] || state.page;
-  bottomNav
-    .querySelectorAll(".nav-item")
-    .forEach((b) => b.classList.toggle("active", b.dataset.page === current));
+  const current = state.collectionPage ? "collections" : parentFor[state.page] || state.page;
+  for (const button of workspaceNav.querySelectorAll(".nav-item")) {
+    const active = button.dataset.page === current;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
 }
 
-// Плавное появление страницы и каскад карточек. Анимация происходит
-// только при поддержке и без prefers-reduced-motion (см. styles.css).
-function animatePageIn() {
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-  view.classList.remove("page-in");
-  // reflow перезапускает keyframes.
-  void view.offsetWidth;
-  view.classList.add("page-in");
+function sectionHead(title, link = "", sub = "", label = "Смотреть все") {
+  return `<div class="section-head"><div><h2>${esc(title)}</h2>${sub ? `<p class="section-sub">${esc(sub)}</p>` : ""}</div>${link ? `<button class="text-link" data-action="${link}">${esc(label)}</button>` : ""}</div>`;
 }
-function sectionHead(title, link = "", sub = "") {
-  return `<div class="section-head"><div><h2>${esc(title)}</h2>${sub ? `<div class="section-sub">${esc(sub)}</div>` : ""}</div>${link ? `<button class="text-link" data-action="${link}">Все</button>` : ""}</div>`;
-}
+
 function posterCard(item, showRating = true) {
-  // title-подсказка: длинные названия в узких карточках обрезаются
-  // многоточием — полное имя видно при наведении/тапе (скриншот №12).
-  return `<article class="poster-card" data-action="detail" data-id="${esc(item.id)}"><div class="poster">${coverPreview(item, "poster-cover")}<span class="poster-badge">${esc(typeLabel(item.type))}</span></div><div class="poster-title" title="${esc(item.title)}">${esc(item.title)}</div><div class="poster-meta" title="${esc([item.year, (item.genres || [])[0]].filter(Boolean).join(" · "))}">${esc([item.year, (item.genres || [])[0]].filter(Boolean).join(" · "))}</div>${showRating && item.rating ? `<div class="poster-rating">${Number(item.rating).toFixed(1)}<span>/10</span></div>` : ""}</article>`;
+  const facts = [typeLabel(item.type), item.year].filter(Boolean).join(" · ");
+  return `<button type="button" class="poster-card" data-action="detail" data-id="${esc(item.id)}" title="${esc(item.title)}">
+    <span class="poster">${coverPreview(item, "poster-cover")}</span>
+    <span class="poster-info"><span class="poster-title">${esc(item.title)}</span>
+    <span class="poster-meta">${esc(facts)}</span>
+    <span class="poster-status">${esc(statusLabel(item.status))}${showRating && item.rating ? ` · ${Number(item.rating).toFixed(1)}/10` : ""}</span></span>
+  </button>`;
 }
-function horizontalCards(items, emptyText = "Пока здесь пусто") {
-  return items.length
-    ? `<div class="horizontal-row">${items.map((x) => posterCard(x)).join("")}</div>`
-    : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>${esc(emptyText)}</strong><p>Добавь произведение — оно появится здесь.</p><button class="btn btn-primary btn-small" data-action="add">${uiIcon("plus", 14)} Добавить</button></div>`;
+
+function horizontalCards(items) {
+  return items.length ? `<div class="horizontal-row">${items.map((item) => posterCard(item)).join("")}</div>` : "";
 }
-function timeLabel() {
-  return state.timeMinutes === 30
-    ? "До 30 минут"
-    : state.timeMinutes === 60
-      ? "Около часа"
-      : state.timeMinutes === 120
-        ? "До 2 часов"
-        : "3+ часа";
-}
+
 function currentContext() {
   return {
     timeMinutes: state.timeMinutes,
@@ -463,7 +456,6 @@ async function refresh() {
   state.activeEvents = data.activeEvents || [];
   state.userEvents = data.userEvents || [];
   state.tags = tags || [];
-  state.eventsLoaded = true;
 }
 // Последний отрисованный экран: при смене экрана прокрутка сбрасывается
 // наверх, при обновлении текущего (фильтры, поиск, удаление) — сохраняется.
@@ -471,9 +463,10 @@ let lastRenderedPage = null;
 
 async function render() {
   setNav();
+  view.dataset.page = state.page;
   const pageKey = state.collectionPage
     ? `collection:${state.collectionPage}`
-    : state.page;
+    : state.franchisePage && state.page === "franchise" ? `franchise:${state.franchisePage}` : state.page;
   const pageChanged = pageKey !== lastRenderedPage;
   lastRenderedPage = pageKey;
   if (state.page === "home") await renderHome();
@@ -481,7 +474,7 @@ async function render() {
     state.collectionPage
       ? await renderCollection(state.collectionPage)
       : renderLibrary();
-  else if (state.page === "progress") renderProgress();
+  else if (state.page === "progress") await renderProgress();
   else if (state.page === "profile") renderProfile();
   else if (state.page === "events") await renderEvents();
   else if (state.page === "plan") await renderPlan();
@@ -489,11 +482,10 @@ async function render() {
   else if (state.page === "stats") await renderStats();
   else if (state.page === "franchise") await renderFranchisePage();
   else if (state.page === "recHistory") await renderRecHistory();
-  // Порядок важен: сперва содержимое, затем сброс прокрутки и анимация.
-  // Раньше класс page-in вешался до await — анимировался ещё старый экран,
-  // а новый появлялся рывком на готовой прокрутке (жалоба №1).
-  if (pageChanged) view.scrollTop = 0;
-  animatePageIn();
+  labelFields(view);
+  if (pageChanged && pageKey === lastRenderedPage) {
+    view.scrollTop = 0;
+  }
 }
 
 function eventCriteria(event) {
@@ -522,7 +514,7 @@ async function renderEvents() {
       : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>Сейчас нет активных событий</strong><p>Календари появляются сами: Новый год в декабре, Хэллоуин в конце октября, романтика в феврале и другие — стоит добавить подходящие произведения.</p></div>`
   }
   <section class="section">${sectionHead("Мои события", "", "Личные календари — день рождения, марафон, годовщина")}
-   ${userEvents.length ? userEvents.map((ev) => `<div class="progress-row" style="align-items:flex-start"><div class="progress-info" data-action="open-event" data-id="${esc(ev.id)}" style="cursor:pointer"><b>${esc(ev.name)}</b><small>${esc(ev.startDate)} — ${esc(ev.endDate)} · ${ev.days} дн. · ${ev.annual ? "ежегодно" : "разовое"}</small><small>${esc(eventCriteria(ev) || "без критериев отбора")}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="edit-event" data-id="${esc(ev.id)}">Изменить</button><button class="btn btn-small btn-danger" data-action="delete-event" data-id="${esc(ev.id)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Пока нет личных событий.</div>'}
+   ${userEvents.length ? userEvents.map((ev) => `<div class="progress-row" style="align-items:flex-start"><div class="progress-info"><button type="button" class="text-link" data-action="open-event" data-id="${esc(ev.id)}">${esc(ev.name)}</button><small>${esc(ev.startDate)} — ${esc(ev.endDate)} · ${ev.days} дн. · ${ev.annual ? "ежегодно" : "разовое"}</small><small>${esc(eventCriteria(ev) || "без критериев отбора")}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="edit-event" data-id="${esc(ev.id)}">Изменить</button><button class="btn btn-small btn-danger" data-action="delete-event" data-id="${esc(ev.id)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Пока нет личных событий.</div>'}
    <div class="field" style="margin-top:10px"><button class="btn btn-primary btn-small" data-action="new-event">${uiIcon("plus", 14)} Создать событие</button></div>
   </section>`;
 }
@@ -550,7 +542,7 @@ function openEventModal(event = null) {
   <form id="event-form"><div class="form-grid">
    <div class="field full"><label>Название *</label><input name="name" required maxlength="80" value="${esc(e.name || "")}" placeholder="День рождения, марафон, тематическая неделя"></div>
    <div class="field full"><label>Описание</label><input name="description" value="${esc(e.description || "")}" placeholder="Необязательно"></div>
-   <div class="field"><label>Дата начала *</label><input name="startDate" type="date" required value="${esc(e.startDate || new Date().toISOString().slice(0, 10))}"></div>
+   <div class="field"><label>Дата начала *</label><input name="startDate" type="date" required value="${esc(e.startDate || localDate())}"></div>
    <div class="field"><label>Дней в календаре *</label><input name="days" type="number" min="1" max="62" value="${esc(e.days || 7)}" required></div>
    <div class="field"><label>Повторять ежегодно</label><select name="annual"><option value="no" ${e.annual ? "" : "selected"}>Нет, разовое</option><option value="yes" ${e.annual ? "selected" : ""}>Да</option></select></div>
    <div class="field"><label>Приоритет</label><input name="priority" type="number" min="0" max="1000" value="${esc(e.priority ?? 60)}"></div>
@@ -646,71 +638,77 @@ function updateRecsStatus() {
 }
 
 function renderHomeMarkup() {
-  const featured =
-    state.recommendations[0] || state.items.find((x) => x.status === "want");
-  const started = state.items.filter(
-    (x) => x.status === "in_progress" || x.status === "paused",
+  const featured = state.recommendations[0] || state.items.find((item) => item.status === "want");
+  const started = state.items.filter((item) =>
+    ["in_progress", "paused"].includes(item.status) ||
+    (item.type === "game" && item.status === "want" && ["playing", "on_hold"].includes(item.progress?.playStatus)),
   );
-  const recent = [...state.items]
-    .sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0))
-    .slice(0, 8);
-  const otherRecs = state.recommendations.filter((x) => x.id !== featured?.id);
+  const recent = [...state.items].sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0)).slice(0, 8);
+  const otherRecs = state.recommendations.filter((item) => item.id !== featured?.id);
+  const active = document.activeElement;
+  const control = view.contains(active) && active.dataset.action
+    ? [active.dataset.action, active.dataset.value, active.dataset.id]
+    : null;
+
   view.innerHTML = `
-  <div class="topline" data-tauri-drag-region><div class="top-tabs"><button class="top-tab active" data-action="home-tab">Для тебя</button><button class="top-tab" data-action="go-library">Моё</button><button class="top-tab" data-action="go-events">События</button><button class="top-tab" data-action="go-stats">Статистика</button></div><div class="top-actions"><button class="icon-btn" title="Поиск" data-action="search">${uiIcon("search", 18)}</button><button class="icon-btn" title="Добавить" data-action="add">${uiIcon("plus", 18)}</button></div></div>
-  ${featured ? `<section class="hero"><div class="hero-art" style="background-image:linear-gradient(0deg,#060708 0%,transparent 80%),url('${cover(featured)}')"></div><div class="hero-content"><div class="eyebrow">ТВОЙ СЛЕДУЮЩИЙ ВЫБОР</div><h1>${esc(featured.title)}</h1><div class="hero-meta">${esc(metadata(featured))}</div><div class="hero-copy">${esc(featured.reason || featured.description || "Произведение из твоей библиотеки, которое стоит открыть сегодня.")}</div><div class="hero-actions"><button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button><button class="btn btn-ghost" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button></div></div></section>` : `<section class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>Твоя полка пока ждёт первых историй</strong><p>Добавь фильмы, книги, сериалы или мангу — соберём первую подборку.</p><button class="btn btn-primary" data-action="add">${uiIcon("plus", 14)} Добавить</button></section>`}
-  <section class="time-panel"><div class="time-head"><strong>Сколько у тебя времени?</strong><span>Сейчас: ${esc(timeOfDay())}</span></div><div class="chip-row">${[
-    [30, "До 30 мин."],
-    [60, "Около часа"],
-    [120, "До 2 часов"],
-    [240, "3+ часа"],
-  ]
-    .map(
-      ([v, l]) =>
-        `<button class="chip ${state.timeMinutes === v ? "active" : ""}" data-action="time" data-value="${v}">${l}</button>`,
-    )
-    .join(
-      "",
-    )}</div><div class="mood-control"><span class="mood-label">Настроение</span><div class="mood-options">${[
-    ["any", "Любое"],
-    ["light", "Лёгкое"],
-    ["intense", "Захватывающее"],
-    ["serious", "Серьёзное"],
-    ["unusual", "Необычное"],
-  ]
-    .map(
-      ([v, l]) =>
-        `<button class="mood-chip ${state.mood === v ? "active" : ""}" data-action="mood" data-value="${v}">${l}</button>`,
-    )
-    .join("")}</div></div></section>
-  ${sectionHead("Подобрали для тебя", "refresh-recs", "По жанрам, времени и твоим действиям")}
-  ${recsStatusMarkup()}
-  ${horizontalCards(otherRecs, "Пока нечего рекомендовать")}
-  ${state.seasonal?.active ? renderAdvent(state.seasonal) : ""}
-  ${started.length ? `<section class="section">${sectionHead("Продолжить", "go-progress", "Вернись к тому, что уже начал")}${started.slice(0, 3).map(progressRow).join("")}</section>` : ""}
-  <section class="section">${sectionHead("Недавно добавлено", "go-library")}${horizontalCards(recent)}</section>
-  ${state.isDemo ? `<div class="section-sub" style="text-align:center;margin-top:16px">Демонстрационный режим · изменения сохраняются в этом браузере</div>` : ""}
- `;
+    <header class="page-header">
+      <div><h1 class="page-title">Подборка</h1><p class="page-caption">Из твоей медиатеки</p></div>
+      <div class="page-header-actions"><button class="text-link" data-action="go-events">События</button><button class="text-link" data-action="go-stats">Статистика</button></div>
+    </header>
+    ${state.items.length ? `
+      <section class="recommendations">
+        ${sectionHead("Что открыть", "refresh-recs", "", "Обновить")}
+        <div class="recommendation-filters">
+          <label for="recommendation-time">Время</label>
+          <select id="recommendation-time">${[[30, "До 30 минут"], [60, "До часа"], [120, "До 2 часов"], [240, "3 часа и больше"]].map(([value, name]) =>
+            `<option value="${value}" ${state.timeMinutes === value ? "selected" : ""}>${name}</option>`
+          ).join("")}</select>
+          <label for="recommendation-mood">Настроение</label>
+          <select id="recommendation-mood">${[["any", "Любое"], ["light", "Лёгкое"], ["intense", "Захватывающее"], ["serious", "Серьёзное"], ["unusual", "Необычное"]].map(([value, name]) =>
+            `<option value="${value}" ${state.mood === value ? "selected" : ""}>${name}</option>`
+          ).join("")}</select>
+        </div>
+        ${recsStatusMarkup()}
+        ${featured ? `
+          <article class="feature">
+            <button type="button" class="feature-cover" data-action="detail" data-id="${esc(featured.id)}" aria-label="Подробнее о произведении «${esc(featured.title)}»">${coverPreview(featured)}</button>
+            <div class="feature-content">
+              <p class="feature-meta">${esc(metadata(featured))}</p>
+              <h3>${esc(featured.title)}</h3>
+              ${featured.reason || featured.description ? `<p class="feature-copy">${esc(featured.reason || featured.description)}</p>` : ""}
+              <div class="feature-actions">
+                <button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button>
+                <button class="btn" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button>
+              </div>
+            </div>
+          </article>` : `<div class="empty-state"><strong>Подходящих произведений нет</strong><p>Попробуй изменить время или настроение.</p></div>`}
+        ${otherRecs.length ? `<div class="recommendation-more"><h3>Ещё из медиатеки</h3>${horizontalCards(otherRecs)}</div>` : ""}
+      </section>` : `<section class="empty-state first-shelf">
+        <div class="empty-icon">${uiIcon("book", 27)}</div>
+        <h2>Полка пока пуста</h2><p>Добавь фильм, книгу или другое произведение, чтобы собрать первую подборку.</p>
+        <button class="btn btn-primary" data-action="add">${uiIcon("plus", 17)} Добавить произведение</button>
+      </section>`}
+    ${started.length ? `<section class="section">${sectionHead("Продолжить", "go-progress")}${started.slice(0, 3).map(progressRow).join("")}</section>` : ""}
+    ${recent.length ? `<section class="section">${sectionHead("Недавно добавлено", "go-library", "", "Открыть полку")}${horizontalCards(recent)}</section>` : ""}
+    ${state.seasonal?.active ? renderAdvent(state.seasonal) : ""}
+  `;
+  if (view.contains(active)) return;
+  if (active?.id) document.getElementById(active.id)?.focus({ preventScroll: true });
+  else if (control) {
+    const replacement = [...view.querySelectorAll("[data-action]")].find((button) =>
+      button.dataset.action === control[0] && button.dataset.value === control[1] && button.dataset.id === control[2]
+    );
+    replacement?.focus({ preventScroll: true });
+  }
 }
 function progressRow(item) {
-  const p = item.progress || {};
-  let progressText = "В процессе";
-  if (item.type === "series" || item.type === "anime")
-    progressText = `${p.season ? `Сезон ${p.season} · ` : ""}Серия ${p.episode || 1}`;
-  else if (item.type === "manga") progressText = `Глава ${p.chapter || 1}`;
-  else if (item.type === "book")
-    progressText = p.page
-      ? `Страница ${p.page}`
-      : p.percent
-        ? `${p.percent}% прочитано`
-        : "Читаю";
-  const pct = Number(
-    p.percent ||
-      (p.episode && item.totalEpisodes
-        ? (p.episode / item.totalEpisodes) * 100
-        : 0) ||
-      0,
-  );
-  return `<div class="progress-row" data-action="detail" data-id="${esc(item.id)}"><div class="cover"><img src="${cover(item)}" alt=""></div><div class="progress-info"><b>${esc(item.title)}</b><small>${esc(progressText)}</small><div class="continue-progress"><i style="width:${Math.max(4, Math.min(100, pct || 18))}%"></i></div></div><span class="chevron">›</span></div>`;
+  const pct = continuePercent(item);
+  return `<button type="button" class="progress-row" data-action="detail" data-id="${esc(item.id)}">
+    <span class="cover">${coverPreview(item)}</span>
+    <span class="progress-info"><b>${esc(item.title)}</b><small>${esc(continueSummary(item))}</small>
+      ${pct == null ? "" : `<span class="continue-progress" role="progressbar" aria-label="Прогресс" aria-valuenow="${pct}"><i style="width:${pct}%"></i></span>`}
+    </span><span class="chevron" aria-hidden="true">›</span>
+  </button>`;
 }
 function renderAdvent(calendar) {
   if (!calendar?.active) return "";
@@ -720,109 +718,104 @@ function renderAdvent(calendar) {
         `<button class="advent-day ${d.opened ? "open" : ""} ${d.isToday ? "today" : ""} ${d.locked ? "locked" : ""}" data-action="advent-day" data-slot="${d.slot}" ${d.locked ? "disabled" : ""}>${d.slot + 1}</button>`,
     )
     .join("");
-  const period = calendar.eventName || "Сезонная подборка";
-  return `<section class="section"><div class="advent"><div class="advent-top"><span class="advent-label">СЕЗОННАЯ ПОДБОРКА · ${esc((calendar.eventName || "СОБЫТИЕ").toUpperCase())}</span><span class="advent-count">${calendar.todaySlot + 1} / ${calendar.days?.length || 0}</span></div><h2>${esc(calendar.eventName || "Событийный календарь")}</h2><p>${esc(calendar.description || "Каждый день — новое произведение из твоей полки.")}</p><div class="advent-foot"><button class="btn btn-small btn-sand" data-action="open-advent" data-id="${esc(calendar.eventId || "")}">Открыть календарь</button><span class="section-sub">${calendar.eligibleCount} подходящих произведений</span></div><div class="advent-days">${days}</div></div></section>`;
+  return `<section class="section"><div class="advent"><div class="advent-top"><span class="advent-label">Календарь</span><span class="advent-count">${calendar.todaySlot + 1} / ${calendar.days?.length || 0}</span></div><h2>${esc(calendar.eventName || "Событийный календарь")}</h2><p>${esc(calendar.description || "Каждый день — новое произведение из твоей полки.")}</p><div class="advent-foot"><button class="btn btn-small btn-sand" data-action="open-advent" data-id="${esc(calendar.eventId || "")}">Открыть календарь</button><span class="section-sub">Подходит: ${itemCount(calendar.eligibleCount)}</span></div><div class="advent-days">${days}</div></div></section>`;
 }
 // Динамическая часть полки: заголовок с количеством, сортировка и сетка.
 // Перерисовывается отдельно от «скорлупы» (поиск, фильтры, шапка) — ввод
 // в поиске больше не пересобирает всю страницу целиком, поэтому нет
 // ни мерцания, ни прыжка прокрутки (жалоба №2).
-function libraryResultsMarkup() {
-  let items = state.items.filter(
-    (x) =>
-      (state.libraryType === "all" || x.type === state.libraryType) &&
-      (state.libraryStatus === "all" || x.status === state.libraryStatus),
-  );
-  if (state.query) {
-    const q = state.query.toLocaleLowerCase("ru");
-    items = items.filter((x) =>
-      (
-        x.title +
-        " " +
-        (x.originalTitle || "") +
-        " " +
-        (x.genres || []).join(" ")
-      )
-        .toLocaleLowerCase("ru")
-        .includes(q),
-    );
-  }
-  if (state.sort === "title")
-    items.sort((a, b) => a.title.localeCompare(b.title, "ru"));
-  else if (state.sort === "rating")
-    items.sort((a, b) => (b.rating || 0) - (a.rating || 0));
-  else
-    items.sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0));
-  return `<div class="section-head" style="margin-top:16px"><div><h2>${items.length ? "Произведения" : "Ничего не найдено"}</h2><div class="section-sub">${state.libraryType === "all" ? "Все категории" : typeLabel(state.libraryType)}</div></div><select class="select-filter" id="sort-select"><option value="added" ${state.sort === "added" ? "selected" : ""}>Сначала новые</option><option value="title" ${state.sort === "title" ? "selected" : ""}>По названию</option><option value="rating" ${state.sort === "rating" ? "selected" : ""}>По оценке</option></select></div>
-  ${items.length ? `<div class="library-grid">${items.map((x) => posterCard(x)).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("search", 28)}</div><strong>${state.query ? "Совпадений не найдено" : "Здесь пока пусто"}</strong><p>${state.query ? "Измени запрос или фильтр." : "Добавь первое произведение в эту категорию."}</p><button class="btn btn-primary btn-small" data-action="add">${uiIcon("plus", 14)} Добавить</button></div>`}`;
+const libraryTypes = [
+  ["all", "Все типы"], ["movie", "Фильмы"], ["series", "Сериалы"], ["anime", "Аниме"],
+  ["manga", "Манга"], ["book", "Книги"], ["video", "Видео"], ["game", "Игры"],
+];
+const libraryStatuses = [
+  ["all", "Все статусы"], ["want", "Хочу"], ["in_progress", "В процессе"],
+  ["paused", "На паузе"], ["completed", "Завершено"], ["deferred", "Отложено"], ["dropped", "Брошено"],
+];
+
+function searchTerms(value) {
+  return String(value || "").toLocaleLowerCase("ru").replace(/ё/g, "е").match(/[\p{L}\p{N}]+/gu) || [];
 }
 
-// Обновить только результаты полки, не трогая поиск и фильтры.
+function libraryResultsMarkup() {
+  const terms = searchTerms(state.query);
+  const items = state.items.filter((item) => {
+    if (state.libraryType !== "all" && item.type !== state.libraryType) return false;
+    if (state.libraryStatus !== "all" && item.status !== state.libraryStatus) return false;
+    const searchText = searchTerms([
+      item.title, item.originalTitle, item.year, ...(item.genres || []), ...(item.tags || []),
+    ].join(" ")).join(" ");
+    return terms.every((term) => searchText.includes(term));
+  });
+  if (state.sort === "title") items.sort((a, b) => a.title.localeCompare(b.title, "ru"));
+  else if (state.sort === "rating") items.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+  else items.sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0));
+  const filtered = terms.length || state.libraryType !== "all" || state.libraryStatus !== "all";
+  return {
+    count: items.length,
+    html: items.length ? `<div class="library-grid ${state.libraryView === "list" ? "library-list" : ""}">${items.map((item) => posterCard(item)).join("")}</div>`
+      : `<section class="empty-state"><div class="empty-icon">${uiIcon(filtered ? "search" : "book", 27)}</div>
+          <h2>${filtered ? "Ничего не найдено" : "Полка пока пуста"}</h2>
+          <p>${filtered ? "Уточни запрос или сбрось фильтры." : "Добавь первое произведение вручную или найди его в каталоге."}</p>
+          ${filtered ? '<button class="btn" data-action="clear-library-filters">Сбросить фильтры</button>' : '<button class="btn btn-primary" data-action="add">Добавить произведение</button>'}
+        </section>`,
+  };
+}
+
 function updateLibraryResults() {
   const target = document.getElementById("library-results");
-  if (target) target.innerHTML = libraryResultsMarkup();
+  if (!target) return;
+  const result = libraryResultsMarkup();
+  document.getElementById("library-count").textContent = `Найдено: ${result.count} из ${state.items.length}`;
+  target.innerHTML = result.html;
 }
 
-// Переключить активный чип фильтра и обновить сетку.
-function syncLibraryFilters(kind, value) {
-  const chips = document.querySelectorAll(`[data-action="${kind}-filter"]`);
-  chips.forEach((chip) =>
-    chip.classList.toggle("active", chip.dataset.value === value),
-  );
-  updateLibraryResults();
+function filterOptions(options, selected) {
+  return options.map(([value, name]) =>
+    `<option value="${value}" ${selected === value ? "selected" : ""}>${name}</option>`
+  ).join("");
 }
 
 function renderLibrary() {
-  const types = [
-    ["all", "Всё"],
-    ["movie", "Фильмы"],
-    ["series", "Сериалы"],
-    ["anime", "Аниме"],
-    ["manga", "Манга"],
-    ["book", "Книги"],
-    ["video", "Видео"],
-    ["game", "Игры"],
-  ];
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Моя полка</h1><div class="page-caption">${state.items.length} произведений в библиотеке</div></div><div class="page-header-actions"><button class="btn btn-small" data-action="manage-collections">Коллекции</button><button class="btn btn-primary btn-small" data-action="add">${uiIcon("plus", 14)} Добавить</button></div></div>
-  <div class="search-wrap">${uiIcon("search", 16)}<input id="library-search" class="search-input" type="search" placeholder="Найти фильм, книгу, мангу…" value="${esc(state.query)}"></div>
-  <div class="filter-line">${types.map(([v, l]) => `<button class="select-filter ${state.libraryType === v ? "active" : ""}" data-action="type-filter" data-value="${v}">${l}</button>`).join("")}</div>
-  <div class="filter-line" style="margin-top:7px">${[
-    ["all", "Все статусы"],
-    ["want", "Хочу"],
-    ["in_progress", "В процессе"],
-    ["paused", "На паузе"],
-    ["completed", "Завершено"],
-    ["deferred", "Отложено"],
-    ["dropped", "Брошено"],
-  ]
-    .map(
-      ([v, l]) =>
-        `<button class="select-filter ${state.libraryStatus === v ? "active" : ""}" data-action="status-filter" data-value="${v}">${l}</button>`,
-    )
-    .join("")}</div>
-  <div id="library-results">${libraryResultsMarkup()}</div>`;
+  view.innerHTML = `<header class="page-header"><div><h1 class="page-title">Моя полка</h1><p class="page-caption">Фильмы, книги и другие произведения</p></div><button class="text-link" data-action="go-collections">Коллекции</button></header>
+  <div class="search-wrap">${uiIcon("search", 18)}<input id="library-search" class="search-input" type="search" aria-label="Поиск по полке" placeholder="Название, жанр или тег" value="${esc(state.query)}"></div>
+  <div class="library-filters">
+    <label>Тип<select id="type-select">${filterOptions(libraryTypes, state.libraryType)}</select></label>
+    <label>Статус<select id="status-select">${filterOptions(libraryStatuses, state.libraryStatus)}</select></label>
+    <label>Сортировка<select id="sort-select">${filterOptions([["added", "Сначала новые"], ["title", "По названию"], ["rating", "По оценке"]], state.sort)}</select></label>
+  </div>
+  <div class="library-result-head"><span id="library-count" role="status"></span>
+    <div class="view-switch" role="group" aria-label="Вид полки">
+      <button type="button" data-action="library-view" data-value="grid" aria-pressed="${state.libraryView !== "list"}" aria-label="Плитка" title="Плитка"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg></button>
+      <button type="button" data-action="library-view" data-value="list" aria-pressed="${state.libraryView === "list"}" aria-label="Список" title="Список"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10"/></svg></button>
+    </div>
+  </div>
+  <div id="library-results"></div>`;
+  updateLibraryResults();
 }
 
 // Экран просмотра коллекции.
 async function renderCollection(id) {
+  view.innerHTML = '<div class="loading" role="status">Загружаем коллекцию…</div>';
+  const loading = view.firstElementChild;
   let data;
   try {
     data = await api.getCollection(id);
-  } catch {
-    state.collectionPage = null;
-    state.page = "library";
-    await render();
+  } catch (error) {
+    if (!loading.isConnected) return;
+    view.innerHTML = `<div class="empty-state"><h2>Не удалось открыть коллекцию</h2><p>${esc(errorMessage(error))}</p><button class="btn" data-action="go-collections">К коллекциям</button></div>`;
     return;
   }
+  if (!loading.isConnected) return;
   const { collection, items } = data;
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">${esc(collection.name)}</h1><div class="page-caption">${collection.description ? esc(collection.description) : `${collection.itemCount} произведений`}</div></div><button class="btn btn-small" data-action="library">К полке</button></div>
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">${esc(collection.name)}</h1><div class="page-caption">${collection.description ? esc(collection.description) : `${itemCount(collection.itemCount)}`}</div></div><button class="btn btn-small" data-action="go-collections">К коллекциям</button></div>
   ${items.length ? `<div class="library-grid">${items.map((x) => posterCard(x)).join("")}</div>` : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 30)}</div><strong>В коллекции пока пусто</strong><p>Открой любое произведение и нажми «В коллекцию».</p><button class="btn btn-primary btn-small" data-action="go-library">На полку</button></div>`}`;
 }
 
 // Менеджер коллекций: создать/переименовать/удалить.
 function renderCollectionsModal() {
   openModal(`<div class="modal-head"><h2>Коллекции</h2><button class="close-btn" data-action="close-modal"></button></div>
-  <div id="collections-admin">${state.collections.map((c) => `<div class="collection-admin-row"><div class="collection-admin-info"><b>${esc(c.name)}</b><small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="collection-add-items" data-id="${esc(c.id)}">${uiIcon("plus", 14)} Состав</button><button class="btn btn-small" data-action="edit-collection" data-id="${esc(c.id)}">Изменить</button><button class="btn btn-small btn-danger" data-action="delete-collection" data-id="${esc(c.id)}">Удалить</button></div></div>`).join("") || '<div class="modal-note">Пока нет коллекций — создай первую: «Зимний марафон», «Ретро», «Книги на отпуск».</div>'}</div>
+  <div id="collections-admin">${state.collections.map((c) => `<div class="collection-admin-row"><div class="collection-admin-info"><b>${esc(c.name)}</b><small>${itemCount(c.itemCount)}${c.description ? " · " + esc(c.description) : ""}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="collection-add-items" data-id="${esc(c.id)}">${uiIcon("plus", 14)} Состав</button><button class="btn btn-small" data-action="edit-collection" data-id="${esc(c.id)}">Изменить</button><button class="btn btn-small btn-danger" data-action="delete-collection" data-id="${esc(c.id)}">Удалить</button></div></div>`).join("") || '<div class="modal-note">Пока нет коллекций — создай первую: «Зимний марафон», «Ретро», «Книги на отпуск».</div>'}</div>
   <div class="form-actions"><button class="btn btn-primary btn-small" data-action="new-collection">${uiIcon("plus", 14)} Новая коллекция</button></div>`);
 }
 
@@ -848,7 +841,7 @@ async function renderCollectionItemsModal(collectionId) {
     )
     .join("");
   openModal(`<div class="modal-head"><h2>${esc(collection.name)}</h2><button class="close-btn" data-action="close-modal"></button></div>
-  <div class="modal-note">${collection.itemCount} произведений · нажми на строку, чтобы добавить или убрать</div>
+  <div class="modal-note">${itemCount(collection.itemCount)} · нажми на строку, чтобы добавить или убрать</div>
   <div id="collection-items">${rows || '<div class="modal-note">Библиотека пуста.</div>'}</div>`);
 }
 
@@ -856,7 +849,7 @@ async function renderCollectionItemsModal(collectionId) {
 function openAddToCollection(itemId) {
   state.addToCollectionItem = itemId;
   openModal(`<div class="modal-head"><h2>В коллекцию</h2><button class="close-btn" data-action="close-modal"></button></div>
-  <div id="pick-collection">${state.collections.map((c) => `<button class="collection-pick" data-action="pick-collection" data-id="${esc(c.id)}"><b>${esc(c.name)}</b><small>${c.itemCount} произведений</small><span class="chevron">›</span></button>`).join("") || '<div class="modal-note">Коллекций ещё нет.</div>'}</div>
+  <div id="pick-collection">${state.collections.map((c) => `<button class="collection-pick" data-action="pick-collection" data-id="${esc(c.id)}"><b>${esc(c.name)}</b><small>${itemCount(c.itemCount)}</small><span class="chevron">›</span></button>`).join("") || '<div class="modal-note">Коллекций ещё нет.</div>'}</div>
   <div class="form-actions"><button class="btn btn-primary btn-small" data-action="new-collection-for-item">${uiIcon("plus", 14)} Новая коллекция</button></div>`);
 }
 
@@ -896,7 +889,7 @@ const PLAN_TYPES = [
 
 async function renderPlan() {
   view.innerHTML = `<div class="page-header"><div><h1 class="page-title">План</h1><div class="page-caption">Готовая последовательность занятий из твоей библиотеки</div></div></div>
-  <section class="section"><div class="settings-group"><h3>ЧТО ЕСТЬ ВРЕМЯ</h3>
+  <section class="section"><div class="settings-group"><h3>Что есть время</h3>
     <div class="field"><label>Свободное время, минут</label><input id="plan-time" type="number" min="15" max="1440" step="15" value="${state.planDraft.timeMinutes}"></div>
     <div class="form-grid" style="margin-top:8px">
       <div class="field"><label>Дата</label><input id="plan-date" type="date" value="${esc(state.planDraft.date)}"></div>
@@ -908,7 +901,7 @@ async function renderPlan() {
     <button class="btn btn-primary btn-small" data-action="plan-generate" id="plan-generate-btn" style="margin-top:10px">${state.planLoading ? "Собираем…" : "Собрать план"}</button>
   </div></section>
   <section class="section" id="plan-suggestions"></section>
-  <section class="section"><div id="plan-saved"><div class="loading">Загружаем сохранённые планы…</div></div></section>`;
+  <section class="section"><div id="plan-saved"><div class="loading" role="status">Загружаем сохранённые планы…</div></div></section>`;
   renderPlanSuggestions();
   await renderSavedPlans();
 }
@@ -934,11 +927,11 @@ function planSuggestionRow(s) {
   const durText = s.durationKnown
     ? `${s.estimatedMinutes} мин.`
     : "длительность неизвестна";
-  return `<div class="progress-row" data-action="detail" data-id="${esc(s.item.id)}">
-    <div class="cover"><img src="${cover(s.item)}" alt=""></div>
+  return `<button type="button" class="progress-row" data-action="detail" data-id="${esc(s.item.id)}">
+    <div class="cover">${coverPreview(s.item)}</div>
     <div class="progress-info"><b>${esc(s.item.title)}</b><small>${esc(s.reason)} · ${esc(durText)}</small>
-    <small style="opacity:.6">${esc(typeLabel(s.item.type))}</small></div>
-    <span class="chevron">›</span></div>`;
+    <small>${esc(typeLabel(s.item.type))}</small></div>
+    <span class="chevron" aria-hidden="true">›</span></button>`;
 }
 
 async function renderSavedPlans() {
@@ -969,13 +962,12 @@ async function renderSavedPlans() {
 }
 
 function planEntryRow(plan, entry, index) {
-  const item = getItem(entry.item_id);
-  const title = item ? item.title : entry.item_id;
+  const item = getItem(entry.itemId ?? entry.item_id);
+  const title = item?.title || "Произведение удалено";
   const statusMark =
     entry.status === "done" ? "✓" : entry.status === "skipped" ? "×" : "•";
-  const actual = entry.actualMinutes
-    ? ` · ${entry.actualMinutes} мин. факт`
-    : "";
+  const actualMinutes = entry.actualMinutes ?? entry.actual_minutes;
+  const actual = actualMinutes ? ` · ${actualMinutes} мин.` : "";
   return `<div class="setting-row plan-entry ${entry.status === "done" ? "plan-done" : ""}" data-plan="${esc(plan.id)}" data-index="${index}">
     <div><b><span class="plan-mark">${statusMark}</span> ${esc(title)}</b>
     <small>${entry.status === "done" ? "Выполнено" : entry.status === "skipped" ? "Пропущено" : "Запланировано"}${actual}</small></div>
@@ -991,10 +983,10 @@ function planEntryRow(plan, entry, index) {
 // Этап G + E: страница «Коллекции» (ручные + умные + франшизы)
 // ============================================================
 async function renderCollections() {
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Коллекции</h1><div class="page-caption">Ручные подборки, умные фильтры и франшизы</div></div></div>
-  <section class="section"><div id="collections-list"><div class="loading">Загружаем…</div></div></section>
-  <section class="section">${sectionHead("Умные коллекции", "", "Сохранённые фильтры обновляются сами")}<div id="smart-list"><div class="loading">Загружаем…</div></div></section>
-  <section class="section">${sectionHead("Франшизы", "", "Серии, циклы и вселенные")}<div id="franchise-list"><div class="loading">Загружаем…</div></div></section>`;
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Коллекции</h1><div class="page-caption">Подборки из твоей медиатеки</div></div><button class="btn" data-action="manage-collections">Управлять</button></div>
+  <section class="section">${sectionHead("Мои коллекции", "new-collection", "", "Создать")}<div id="collections-list"><div class="loading" role="status">Загружаем…</div></div></section>
+  <section class="section">${sectionHead("Умные коллекции", "", "Сохранённые фильтры обновляются сами")}<div id="smart-list"><div class="loading" role="status">Загружаем…</div></div></section>
+  <section class="section">${sectionHead("Франшизы", "", "Серии, циклы и вселенные")}<div id="franchise-list"><div class="loading" role="status">Загружаем…</div></div></section>`;
   try {
     const collections = (await api.listCollections()) || [];
     state.collections = collections;
@@ -1004,10 +996,10 @@ async function renderCollections() {
         ? collections
             .map(
               (c) =>
-                `<div class="setting-row"><div>${esc(c.name)}<small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><button class="btn btn-small" data-action="open-collection" data-id="${esc(c.id)}">Открыть</button></div>`,
+                `<div class="setting-row"><div>${esc(c.name)}<small>${itemCount(c.itemCount)}${c.description ? " · " + esc(c.description) : ""}</small></div><button class="btn btn-small" data-action="open-collection" data-id="${esc(c.id)}">Открыть</button></div>`,
             )
             .join("")
-        : `<div class="section-sub">Ручных коллекций пока нет — они создаются из карточки произведения («В коллекцию») или в профиле.</div>`;
+        : `<div class="section-sub">Коллекций пока нет.</div>`;
     }
   } catch (err) {
     const box = document.getElementById("collections-list");
@@ -1019,7 +1011,7 @@ async function renderCollections() {
     state.smartCollections = smart;
     const box = document.getElementById("smart-list");
     if (box) {
-      box.innerHTML = `${smart.length ? smart.map(smartCollectionRow).join("") : `<div class="section-sub">Умных коллекций нет. Создай правило — например «незавершённые сериалы» или «лучшие оценки».</div>`}
+      box.innerHTML = `${smart.length ? smart.map(smartCollectionRow).join("") : `<div class="section-sub">Умных коллекций пока нет.</div>`}
       <button class="btn btn-small" data-action="smart-create" style="margin-top:8px">Новая умная коллекция</button>`;
     }
   } catch (err) {
@@ -1032,7 +1024,7 @@ async function renderCollections() {
     state.franchises = franchises;
     const box = document.getElementById("franchise-list");
     if (box) {
-      box.innerHTML = `${franchises.length ? franchises.map(franchiseRow).join("") : `<div class="section-sub">Франшиз нет. Объедини фильмы серии, книги цикла или игру с адаптациями.</div>`}
+      box.innerHTML = `${franchises.length ? franchises.map(franchiseRow).join("") : `<div class="section-sub">Франшиз пока нет.</div>`}
       <button class="btn btn-small" data-action="franchise-create" style="margin-top:8px">Новая франшиза</button>`;
     }
   } catch (err) {
@@ -1046,7 +1038,7 @@ function smartCollectionRow(c) {
   const rules = c.rules || {};
   const parts = [];
   if (rules.statuses?.length)
-    parts.push(`статусы: ${rules.statuses.join(", ")}`);
+    parts.push(`статусы: ${rules.statuses.map(statusLabel).join(", ")}`);
   if (rules.tags?.length) parts.push(`теги: ${rules.tags.join(", ")}`);
   if (rules.genres?.length) parts.push(`жанры: ${rules.genres.join(", ")}`);
   if (rules.types?.length)
@@ -1070,7 +1062,7 @@ function franchiseRow(f) {
 // ============================================================
 async function renderFranchisePage() {
   const id = state.franchisePage;
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Франшиза</h1></div><button class="btn btn-small" data-action="go-collections">К коллекциям</button></div><div id="franchise-body"><div class="loading">Загружаем…</div></div>`;
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Франшиза</h1></div><button class="btn btn-small" data-action="go-collections">К коллекциям</button></div><div id="franchise-body"><div class="loading" role="status">Загружаем…</div></div>`;
   let card;
   try {
     card = await api.getFranchise(id);
@@ -1090,7 +1082,8 @@ async function renderFranchisePage() {
   const box = document.getElementById("franchise-body");
   if (!box) return;
   const items = card.items;
-  box.innerHTML = `<div class="detail-meta">${esc(card.franchise.description || "")} · ${items.length} частей · порядок: ${card.franchise.orderMode === "official" ? "официальный" : "пользовательский"}</div>
+  view.querySelector(".page-title").textContent = card.franchise.title;
+  box.innerHTML = `<div class="detail-meta">${card.franchise.description ? `${esc(card.franchise.description)} · ` : ""}${items.length} частей · порядок: ${card.franchise.orderMode === "official" ? "официальный" : "пользовательский"}</div>
   <div class="detail-actions" style="margin:10px 0"><button class="btn btn-small" data-action="franchise-toggle-order" data-id="${esc(card.franchise.id)}">${card.franchise.orderMode === "official" ? "Показывать пользовательский порядок" : "Показывать официальный порядок"}</button><button class="btn btn-small" data-action="franchise-add-existing" data-id="${esc(card.franchise.id)}">Добавить произведение</button><button class="btn btn-small btn-danger" data-action="franchise-delete" data-id="${esc(card.franchise.id)}">Удалить франшизу</button></div>
   ${
     items.length
@@ -1114,6 +1107,20 @@ async function renderFranchisePage() {
 // ============================================================
 // Этап F: страница «Статистика»
 // ============================================================
+function libraryOverview() {
+  const stats = state.stats;
+  const types = Object.entries(stats.byType || {}).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  return `<section class="section">${sectionHead("Вся медиатека")}
+    <div class="stats-grid">
+      <div class="stat-box"><strong>${stats.total ?? state.items.length}</strong><span>Всего</span></div>
+      <div class="stat-box"><strong>${stats.inProgress ?? 0}</strong><span>В процессе</span></div>
+      <div class="stat-box"><strong>${stats.completed ?? 0}</strong><span>Завершено · ${stats.completionPercent ?? 0}%</span></div>
+      ${stats.averageRating ? `<div class="stat-box"><strong>${Number(stats.averageRating).toFixed(1)}<small>/10</small></strong><span>Средняя · ${stats.rated ?? 0} оценено</span></div>` : ""}
+    </div>
+    ${types.length ? `<p class="section-sub">${types.map(([type, count]) => `${esc(typeLabel(type))} · ${count}`).join(" / ")}</p>` : ""}
+  </section>`;
+}
+
 const STAT_PERIODS = [
   ["month", "Месяц"],
   ["quarter", "Квартал"],
@@ -1122,21 +1129,21 @@ const STAT_PERIODS = [
 ];
 
 async function renderStats() {
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Статистика</h1><div class="page-caption">Только реальные данные — без выдуманных часов</div></div></div>
-  <div class="chip-row stats-periods">${STAT_PERIODS.map(([v, l]) => `<button class="chip ${state.statsPeriod === v ? "active" : ""}" data-action="stats-period" data-value="${v}">${l}</button>`).join("")}</div>
-  <div id="stats-body"><div class="loading">Считаем…</div></div>`;
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Статистика</h1><div class="page-caption">Завершения, жанры и время по медиатеке</div></div></div>
+  ${libraryOverview()}
+  <div class="chip-row stats-periods" role="group" aria-label="Период статистики">${STAT_PERIODS.map(([v, l]) => `<button class="chip ${state.statsPeriod === v ? "active" : ""}" data-action="stats-period" data-value="${v}" aria-pressed="${state.statsPeriod === v}">${l}</button>`).join("")}</div>
+  <div id="stats-body"><div class="loading" role="status">Считаем…</div></div>`;
+  const box = document.getElementById("stats-body");
+  const period = state.statsPeriod;
   let stats;
   try {
-    stats = await api.getStatsDetailed(state.statsPeriod);
-    state.statsDetailed = stats;
-  } catch (err) {
-    const box = document.getElementById("stats-body");
-    if (box)
-      box.innerHTML = `<div class="empty-state"><strong>${esc(errorMessage(err, "Не удалось посчитать статистику"))}</strong></div>`;
+    stats = await api.getStatsDetailed(period);
+     } catch (err) {
+    if (box?.isConnected)
+      box.innerHTML = `<div class="empty-state"><strong>${esc(errorMessage(err, "Не удалось посчитать статистику"))}</strong><button class="btn" data-action="go-stats">Повторить</button></div>`;
     return;
   }
-  const box = document.getElementById("stats-body");
-  if (!box) return;
+  if (!box?.isConnected) return;
   const typeCounts = Object.entries(stats.completedByType || {}).sort(
     (a, b) => b[1] - a[1],
   );
@@ -1155,10 +1162,10 @@ async function renderStats() {
     <div class="stat-box"><strong>${stats.booksFinished}</strong><span>Книг прочитано</span></div>
     <div class="stat-box"><strong>${stats.gamesCompleted}</strong><span>Игр пройдено</span></div>
   </div>
-  ${typeCounts.length ? `<section class="section"><h3 class="section-title">ЗАВЕРШЕНИЯ ПО ТИПАМ</h3>${typeCounts.map(([type, count]) => `<div class="setting-row"><div>${esc(typeLabel(type))}</div><span class="chip active">${count}</span></div>`).join("")}</section>` : ""}
+  ${typeCounts.length ? `<section class="section"><h3 class="section-title">Завершения по типам</h3>${typeCounts.map(([type, count]) => `<div class="setting-row"><div>${esc(typeLabel(type))}</div><span class="chip active">${count}</span></div>`).join("")}</section>` : ""}
   ${
     stats.genreDistribution?.length
-      ? `<section class="section"><h3 class="section-title">ЖАНРЫ ЗАВЕРШЁННОГО</h3>${stats.genreDistribution
+      ? `<section class="section"><h3 class="section-title">Жанры завершённого</h3>${stats.genreDistribution
           .slice(0, 8)
           .map(
             (g) =>
@@ -1170,7 +1177,7 @@ async function renderStats() {
   ${stats.mangaChapters > 0 ? `<section class="section"><div class="setting-row"><div>Главы манги<small>по максимальной достигнутой главе</small></div><span class="chip active">${stats.mangaChapters}</span></div></section>` : ""}
   ${
     minutesTotal > 0
-      ? `<section class="section"><h3 class="section-title">ИЗВЕСТНОЕ ВРЕМЯ</h3>${Object.entries(
+      ? `<section class="section"><h3 class="section-title">Известное время</h3>${Object.entries(
           stats.timeByType || {},
         )
           .map(
@@ -1184,7 +1191,7 @@ async function renderStats() {
   }
   ${
     stats.ratingDynamics?.length
-      ? `<section class="section"><h3 class="section-title">ДИНАМИКА ОЦЕНОК</h3>${stats.ratingDynamics
+      ? `<section class="section"><h3 class="section-title">Динамика оценок</h3>${stats.ratingDynamics
           .slice(-6)
           .map(
             (p) =>
@@ -1193,7 +1200,7 @@ async function renderStats() {
           .join("")}</section>`
       : ""
   }
-  ${state.statsPeriod === "year" ? `<section class="section"><div class="advent"><div class="advent-top"><span class="advent-label">ИТОГ ГОДА · ${esc(stats.period)}</span></div><h2>${stats.totalCompleted} завершений</h2><p>${stats.topGenre ? `Любимый жанр года — ${esc(stats.topGenre)}. ` : ""}${stats.topType ? `Больше всего завершено ${esc(typeLabel(stats.topType).toLowerCase())}. ` : ""}${stats.averageRating != null ? `Средняя оценка — ${stats.averageRating.toFixed(1)}/10.` : ""}</p></div></section>` : ""}
+  ${period === "year" ? `<section class="section"><div class="advent"><div class="advent-top"><span class="advent-label">ИТОГ ГОДА · ${esc(stats.period)}</span></div><h2>${stats.totalCompleted} завершений</h2><p>${stats.topGenre ? `Любимый жанр года — ${esc(stats.topGenre)}. ` : ""}${stats.topType ? `Больше всего завершено ${esc(typeLabel(stats.topType).toLowerCase())}. ` : ""}${stats.averageRating != null ? `Средняя оценка — ${stats.averageRating.toFixed(1)}/10.` : ""}</p></div></section>` : ""}
   ${stats.totalCompleted === 0 && !stats.ratingDynamics?.length ? `<div class="empty-state"><strong>За этот период данных нет</strong><p>Заверши что-нибудь из «Продолжить» — статистика соберётся сама.</p></div>` : ""}`;
 }
 
@@ -1249,32 +1256,25 @@ function openFranchiseModal() {
 }
 
 function openFranchiseAddModal(franchiseId) {
-  const library = state.items.filter(
-    (item) => !["completed", "dropped"].includes(item.status),
-  );
+  const memberIds = new Set(state.franchiseDetail?.items.map((item) => item.id) || []);
+  const library = state.items.filter((item) => !memberIds.has(item.id));
   openModal(`<div class="modal-head"><h2>Добавить во франшизу</h2><button class="close-btn" data-action="close-modal"></button></div>
-  ${library.length ? library.map((item) => `<div class="setting-row"><div>${esc(item.title)}<small>${esc(typeLabel(item.type))}</small></div><button class="btn btn-small" data-action="franchise-add-pick" data-id="${esc(franchiseId)}" data-item="${esc(item.id)}">Добавить</button></div>`).join("") : `<div class="empty-state"><strong>В библиотеке нет подходящих записей</strong></div>`}`);
+  ${library.length ? library.map((item) => `<div class="setting-row"><div>${esc(item.title)}<small>${esc(typeLabel(item.type))}</small></div><button class="btn btn-small" data-action="franchise-add-pick" data-id="${esc(franchiseId)}" data-item="${esc(item.id)}" aria-label="Добавить «${esc(item.title)}»">Добавить</button></div>`).join("") : `<div class="empty-state"><strong>В библиотеке нет новых произведений для этой франшизы</strong></div>`}`);
 }
 
 async function renderProgress() {
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Всё, что ты начал и не закончил — в одном месте</div></div></div>
-  <div class="quick-links">
-    <button class="quick-link" data-action="go-plan">${uiIcon("calendar", 15)}<span>План</span></button>
-    <button class="quick-link" data-action="go-library">${uiIcon("book", 15)}<span>Полка</span></button>
-    <button class="quick-link" data-action="go-collections">${uiIcon("folder", 15)}<span>Коллекции</span></button>
-  </div>
-  <div id="continue-list"><div class="loading">Загружаем…</div></div>
-  <section class="section">${sectionHead("Недавно завершено", "go-completed")}${horizontalCards(state.items.filter((x) => x.status === "completed").slice(0, 6))}</section>`;
+  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Продолжить</h1><div class="page-caption">Начатые произведения</div></div><button class="btn" data-action="go-plan">${uiIcon("calendar", 16)} План</button></div>
+  <div id="continue-list"><div class="loading" role="status">Загружаем…</div></div>
+  ${state.items.some((item) => item.status === "completed") ? `<section class="section">${sectionHead("Недавно завершено", "go-completed")}${horizontalCards(state.items.filter((item) => item.status === "completed").slice(0, 6))}</section>` : ""}`;
+  const list = document.getElementById("continue-list");
   let entries = [];
   let error = "";
   try {
-    entries = (await api.getContinueItems()) || [];
+    entries = ((await api.getContinueItems()) || []).filter(({ item }) => !["completed", "dropped", "deferred"].includes(item.status));
   } catch (err) {
     error = errorMessage(err, "Не удалось загрузить список");
   }
-  if (state.page !== "progress") return;
-  const list = document.getElementById("continue-list");
-  if (!list) return;
+  if (!list?.isConnected) return;
   if (error) {
     list.innerHTML = `<div class="empty-state"><strong>${esc(error)}</strong><button class="btn btn-small" data-action="retry-continue">Повторить</button></div>`;
     return;
@@ -1305,28 +1305,28 @@ function continueRow(entry) {
           month: "short",
         })
       : "";
-  const bar = pct != null ? Math.max(4, Math.min(100, pct)) : null;
-  return `<div class="progress-row continue-row" data-action="detail" data-id="${esc(item.id)}">
-    <div class="cover"><img src="${cover(item)}" alt=""></div>
+  const bar = pct != null ? Math.max(0, Math.min(100, pct)) : null;
+  return `<article class="progress-row continue-row" data-id="${esc(item.id)}">
+    <div class="cover">${coverPreview(item)}</div>
     <div class="progress-info">
       <b>${esc(item.title)}</b>
       <small>${esc(entry.progressSummary)}</small>
-      <div class="continue-progress">${
-        bar != null
-          ? `<i style="width:${bar}%"></i>`
-          : `<i class="continue-progress-unknown" style="width:18%"></i>`
-      }</div>
-      <small class="continue-when">${whenText ? `Было ${esc(whenText)}` : ""}${pct != null ? ` · ${pct}%` : ""}</small>
+      ${bar == null ? "" : `<div class="continue-progress" role="progressbar" aria-label="Прогресс" aria-valuenow="${bar}"><i style="width:${bar}%"></i></div>`}
+      <small class="continue-when">${[whenText, pct != null ? `${pct}%` : ""].filter(Boolean).join(" · ")}</small>
     </div>
-    <div class="continue-actions" onclick="event.stopPropagation()">
+    <div class="continue-actions">
       <button class="btn btn-primary btn-small" data-action="continue-item" data-id="${esc(item.id)}" title="Продолжить">Продолжить</button>
       <button class="btn btn-small" data-action="detail" data-id="${esc(item.id)}">Прогресс</button>
-      <button class="btn btn-small" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button>
-      <button class="btn btn-small" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button>
-      <button class="btn btn-small btn-danger" data-action="drop-item" data-id="${esc(item.id)}">Бросить</button>
+      <details class="continue-menu">
+        <summary class="btn btn-small" aria-label="Ещё действия для произведения «${esc(item.title)}»">Ещё</summary>
+        <div class="continue-menu-actions">
+          <button class="btn btn-small" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button>
+          <button class="btn btn-small" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button>
+          <button class="btn btn-small btn-danger" data-action="drop-item" data-id="${esc(item.id)}">Бросить</button>
+        </div>
+      </details>
     </div>
-    <span class="chevron">›</span>
-  </div>`;
+  </article>`;
 }
 const REC_HISTORY_KINDS = {
   shown: "Предложено",
@@ -1365,7 +1365,7 @@ function renderRecHistoryMarkup() {
             minute: "2-digit",
           });
       const title = e.itemTitle
-        ? `<b class="rec-history-title" data-action="detail" data-id="${esc(e.itemId)}" style="cursor:pointer">${esc(e.itemTitle)}</b>`
+        ? `<button type="button" class="text-link" data-action="detail" data-id="${esc(e.itemId)}">${esc(e.itemTitle)}</button>`
         : `<b>${esc(label)}</b>`;
       const reason = e.reason ? `<small>${esc(e.reason)}</small>` : "";
       const score =
@@ -1374,19 +1374,25 @@ function renderRecHistoryMarkup() {
     })
     .join("");
   view.innerHTML = `<div class="page-header"><div><h1 class="page-title">История рекомендаций</h1><div class="page-caption">Что советник предлагал и что ты решил — данные остаются локально</div></div><button class="btn btn-small" data-action="go-profile">Профиль</button></div>
-  <div class="settings-group"><h3>ХРАНЕНИЕ</h3><div class="setting-row"><div>Срок хранения<small>Старые показы и обновления подборки убираются автоматически</small></div><select id="rec-retention">${[30, 90, 180, 365, 0].map((v) => `<option value="${v}" ${days === v ? "selected" : ""}>${v === 0 ? "Бессрочно" : `${v} дней`}</option>`).join("")}</select></div><div class="setting-row"><div>Очистить историю<small>Удалить показы и обновления подборки; оценки и прогресс останутся</small></div><button class="btn btn-small btn-danger" data-action="clear-rec-history">Очистить</button></div></div>
+  <div class="settings-group"><h3>Хранение</h3><div class="setting-row"><div>Срок хранения<small>Старые показы и обновления подборки убираются автоматически</small></div><select id="rec-retention" aria-label="Срок хранения истории">${[30, 90, 180, 365, 0].map((v) => `<option value="${v}" ${days === v ? "selected" : ""}>${v === 0 ? "Бессрочно" : `${v} дней`}</option>`).join("")}</select></div><div class="setting-row"><div>Очистить историю<small>Удалить показы и обновления подборки; оценки и прогресс останутся</small></div><button class="btn btn-small btn-danger" data-action="clear-rec-history">Очистить</button></div></div>
   ${
     state.recHistoryLoading
-      ? `<div class="loading">Загружаем историю…</div>`
+      ? `<div class="loading" role="status">Загружаем историю…</div>`
       : state.recHistoryError
         ? `<div class="empty-state"><strong>${esc(state.recHistoryError)}</strong><button class="btn btn-small" data-action="retry-rec-history">Повторить</button></div>`
         : entries.length
-          ? `<div class="settings-group"><h3>СОБЫТИЯ</h3>${rows}</div>`
+          ? `<div class="settings-group"><h3>События</h3>${rows}</div>`
           : `<div class="empty-state"><div class="empty-icon">${uiIcon("book", 28)}</div><strong>История пока пуста</strong><p>Здесь появятся предложения советника и твои решения по ним.</p></div>`
   }`;
 }
+function restoreSettingFocus(button) {
+  const { action, value } = button.dataset;
+  const replacement = [...view.querySelectorAll(`[data-action="${action}"]`)]
+    .find((element) => element.dataset.value === value);
+  replacement?.focus({ preventScroll: true });
+}
+
 function renderProfile() {
-  const s = state.stats || {};
   const scope = state.prefTypeScope || "all";
   const typeGenres = state.preferences.typeGenres || {};
   const scopePrefs = typeGenres[scope] || {};
@@ -1406,23 +1412,10 @@ function renderProfile() {
     "История",
     "Анимация",
   ];
-  const selected = state.preferences.favoriteGenres || [];
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Профиль</h1><div class="page-caption">Твои предпочтения и данные KnigaY</div></div></div>
-  <div class="profile-card"><div class="profile-avatar">К</div><div><strong>Моя библиотека</strong><small>${state.isDemo ? "Локальный демо-профиль" : "Локальный профиль"}</small></div></div>
-  <div class="stats-grid"><div class="stat-box"><strong>${s.total ?? state.items.length}</strong><span>Всего в библиотеке</span></div><div class="stat-box"><strong>${s.completed ?? 0}</strong><span>Завершено</span></div><div class="stat-box"><strong>${s.inProgress ?? 0}</strong><span>В процессе</span></div><div class="stat-box"><strong>${s.completionPercent ?? 0}%</strong><span>Завершено от всего</span></div></div>
-  ${
-    s.averageRating
-      ? `<div class="stats-grid stats-second"><div class="stat-box"><strong>${(Number(s.averageRating) || 0).toFixed(1)}<small>/10</small></strong><span>Средняя оценка · ${s.rated ?? 0} оценённых</span></div><div class="stat-box"><strong>${
-          Object.entries(s.byType || {})
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 3)
-            .map(([t, n]) => `${n} ${typeLabel(t)}`)
-            .join(" · ") || "—"
-        }</strong><span>Больше всего в библиотеке</span></div></div>`
-      : ""
-  }
-  ${state.collections.length ? `<div class="settings-group"><h3>КОЛЛЕКЦИИ</h3>${state.collections.map((c) => `<div class="setting-row"><div>${esc(c.name)}<small>${c.itemCount} произведений${c.description ? " · " + esc(c.description) : ""}</small></div><button class="btn btn-small" data-action="open-collection" data-id="${esc(c.id)}">Открыть</button></div>`).join("")}</div>` : ""}
-  <div class="settings-group"><h3>ЖАНРОВЫЕ ПРЕДПОЧТЕНИЯ</h3><div class="chip-row">${[
+  const selected = scope === "all" ? state.preferences.favoriteGenres || [] : scopePrefs.liked || [];
+  view.innerHTML = `<header class="page-header"><div><h1 class="page-title">Настройки</h1><p class="page-caption">${state.isDemo ? "Демонстрационная медиатека" : "Локальная медиатека"}</p></div></header>
+  <div class="settings-group"><h3>Оформление</h3><div class="setting-row"><label for="theme-select">Тема приложения</label><select id="theme-select">${filterOptions(Object.entries(themes), theme)}</select></div></div>
+  <div class="settings-group"><h3>Жанровые предпочтения</h3><div class="chip-row">${[
     ["all", "Все типы"],
     ["book", "Книги"],
     ["movie", "Фильмы"],
@@ -1434,13 +1427,13 @@ function renderProfile() {
   ]
     .map(
       ([v, l]) =>
-        `<button class="chip ${(state.prefTypeScope || "all") === v ? "active" : ""}" data-action="pref-type" data-value="${v}">${l}</button>`,
+        `<button class="chip ${(state.prefTypeScope || "all") === v ? "active" : ""}" data-action="pref-type" data-value="${v}" aria-pressed="${scope === v}">${l}</button>`,
     )
     .join("")}</div>
-  <div class="chip-row pref-genres">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div>
-  <div class="pref-disliked"><div class="pref-label">Нежелательные жанры</div><div class="chip-row">${genres.map((g) => `<button class="chip ${(disliked || []).includes(g) ? "active" : ""}" data-action="dislike-genre-toggle" data-value="${esc(g)}">${esc(g)}</button>`).join("")}</div></div>
+  <div class="pref-label">Любимые жанры</div><div class="chip-row pref-genres">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}" aria-pressed="${selected.includes(g)}">${esc(g)}</button>`).join("")}</div>
+  <div class="pref-disliked"><div class="pref-label">Нежелательные жанры</div><div class="chip-row">${genres.map((g) => `<button class="chip ${(disliked || []).includes(g) ? "active" : ""}" data-action="dislike-genre-toggle" data-value="${esc(g)}" aria-pressed="${disliked.includes(g)}">${esc(g)}</button>`).join("")}</div></div>
   <div class="section-sub pref-note">Выбранный сверху тип сохраняет вкусы отдельно: серьёзные книги и лёгкие комедии в кино не мешают друг другу. «Все типы» — общие настройки.</div></div>
-  <div class="settings-group"><h3>ВЕСА ФАКТОРОВ РЕКОМЕНДАЦИЙ</h3><div class="form-grid">${[
+  <div class="settings-group"><h3>Веса факторов рекомендаций</h3><div class="form-grid">${[
     ["genre", "Жанры"],
     ["history", "История"],
     ["time", "Время"],
@@ -1450,7 +1443,7 @@ function renderProfile() {
   ]
     .map(
       ([key, label]) =>
-        `<div class="field"><label>${label}</label><select data-weight="${key}">${[
+        `<div class="field"><label for="weight-${key}">${label}</label><select id="weight-${key}" data-weight="${key}">${[
           ["0.5", "Ниже"],
           ["1", "Обычный"],
           ["1.5", "Выше"],
@@ -1464,13 +1457,14 @@ function renderProfile() {
     .join(
       "",
     )}</div><div class="section-sub" style="margin-top:6px">Грубая настройка влияния факторов. Изменения применяются сразу.</div></div>
-  <div class="settings-group"><h3>РЕКОМЕНДАЦИИ</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div><div class="setting-row"><div>История рекомендаций<small>Что предлагалось, по каким причинам и что ты решил</small></div><button class="btn btn-small" data-action="open-rec-history">Открыть</button></div></div>
-  <div class="settings-group"><h3>ТЕГИ</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${tag.count} произведений</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
-  <div class="settings-group"><h3>СТАТИСТИКА</h3><div class="setting-row"><div>Что ты смотрел и читал<small>Завершения, жанры, известное время, итог года</small></div><button class="btn btn-small" data-action="go-stats">Открыть</button></div></div>
-  <div class="settings-group" id="hidden-list"><h3>СКРЫТЫЕ ИЗ РЕКОМЕНДАЦИЙ</h3><div class="section-sub">Загружаем…</div></div>
-  <div class="settings-group"><h3>ОБНОВЛЕНИЯ</h3><div class="setting-row"><div>Проверить обновления<small>Новая версия скачивается, ставится сама, и приложение перезапустится</small></div><button class="btn btn-small" data-action="check-updates" id="check-updates-btn">Проверить</button></div><div class="section-sub" id="update-status" style="margin-top:5px">Обновления подписаны и проверяются автоматически</div></div>
-  <div class="settings-group"><h3>ДАННЫЕ</h3><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
-  <div class="section-sub" style="text-align:center;margin:15px 0">KnigaY · версия 1.3.0 · данные хранятся локально</div>`;
+  <div class="settings-group"><h3>Рекомендации</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" aria-label="Учитывать время суток" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" aria-label="Событийные календари" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div><div class="setting-row"><div>История рекомендаций<small>Что предлагалось, по каким причинам и что ты решил</small></div><button class="btn btn-small" data-action="open-rec-history">Открыть</button></div></div>
+  <div class="settings-group"><h3>Теги</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${itemCount(tag.count)}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
+  <div class="settings-group"><h3>Статистика</h3><div class="setting-row"><div>Что ты смотрел и читал<small>Завершения, жанры, известное время, итог года</small></div><button class="btn btn-small" data-action="go-stats">Открыть</button></div></div>
+  <div class="settings-group" id="hidden-list"><h3>Скрытые из рекомендаций</h3><div class="section-sub">Загружаем…</div></div>
+  <div class="settings-group"><h3>Обновления</h3><div class="setting-row"><div>Проверить обновления<small>Новая версия скачивается, ставится сама, и приложение перезапустится</small></div><button class="btn btn-small" data-action="check-updates" id="check-updates-btn">Проверить</button></div><div class="section-sub" id="update-status" style="margin-top:5px">Обновления подписаны и проверяются автоматически</div></div>
+  <div class="settings-group"><h3>Данные</h3><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
+  <p class="section-sub">Данные хранятся локально.</p>`;
+  labelFields(view);
   updateRepairCoversRow();
   void loadHiddenList();
 }
@@ -1482,7 +1476,7 @@ async function loadHiddenList() {
   try {
     const hidden = (await api.getHiddenItems()) || [];
     if (!hidden.length) {
-      box.innerHTML = `<h3>СКРЫТЫЕ ИЗ РЕКОМЕНДАЦИЙ</h3><div class="section-sub">Скрытых записей нет. Скрыть можно из карточки произведения («Не показывать»).</div>`;
+      box.innerHTML = `<h3>Скрытые из рекомендаций</h3><div class="section-sub">Скрытых записей нет. Скрыть можно из карточки произведения («Не показывать»).</div>`;
       return;
     }
     const rows = hidden
@@ -1493,9 +1487,9 @@ async function loadHiddenList() {
           : "";
       })
       .join("");
-    box.innerHTML = `<h3>СКРЫТЫЕ ИЗ РЕКОМЕНДАЦИЙ</h3>${rows}`;
+    box.innerHTML = `<h3>Скрытые из рекомендаций</h3>${rows}`;
   } catch {
-    // Список скрытых — необязательный блок профиля.
+    if (box.isConnected) box.innerHTML = '<h3>Скрытые из рекомендаций</h3><div class="section-sub">Не удалось загрузить список.</div>';
   }
 }
 
@@ -1560,15 +1554,41 @@ async function repairCovers() {
   );
 }
 
-function openModal(html) {
-  modalRoot.innerHTML = `<div class="modal-backdrop show" data-action="backdrop-close"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
-  state.modal = "open";
+let modalOpener;
+let fieldId = 0;
+
+function labelFields(container) {
+  for (const field of container.querySelectorAll(".field")) {
+    const label = field.querySelector(":scope > label:first-child");
+    if (!label || label.htmlFor || label.querySelector("input")) continue;
+    const input = field.querySelector(":scope > input, :scope > select, :scope > textarea, :scope > div > input");
+    if (!input) continue;
+    if (!input.id) input.id = `field-${++fieldId}`;
+    label.htmlFor = input.id;
+  }
 }
+
+function openModal(html, className = "") {
+  if (!state.modal) modalOpener = document.activeElement;
+  if (state.selectedItem && className !== "detail-modal") {
+    void progressAutoSave.flush();
+    state.selectedItem = null;
+  }
+  modalRoot.innerHTML = `<div class="modal-backdrop show" data-action="backdrop-close"><div class="modal ${className}" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1">${html}</div></div>`;
+  const dialog = modalRoot.querySelector(".modal");
+  const heading = dialog.querySelector(".modal-head h2");
+  if (heading) heading.id = "dialog-title";
+  else dialog.removeAttribute("aria-labelledby");
+  dialog.querySelector(".close-btn")?.setAttribute("aria-label", "Закрыть");
+  labelFields(dialog);
+  state.modal = "open";
+  for (const region of [appBar, workspaceNav, view]) region.inert = true;
+  (dialog.querySelector("[autofocus]") || dialog).focus({ preventScroll: true });
+}
+
 function closeModal() {
-  // Открытая карточка с полем прогресса могла остаться с несохраненным
-  // вводом — сливаем его до очистки состояния (автосохранение без кнопки).
-  progressAutoSave.flush();
-  progressAutoSave.saved = null;
+  if (!state.modal) return;
+  void progressAutoSave.flush();
   if (state.catalogSearchTimer) clearTimeout(state.catalogSearchTimer);
   state.catalogSearchTimer = null;
   state.catalogSearchSequence += 1;
@@ -1579,6 +1599,10 @@ function closeModal() {
   state.selectedItem = null;
   state.modalCalendar = null;
   state.rating = 0;
+  for (const region of [appBar, workspaceNav, view]) region.inert = false;
+  if (modalOpener?.isConnected) modalOpener.focus({ preventScroll: true });
+  else view.focus({ preventScroll: true });
+  modalOpener = null;
 }
 function openAdd(prefill = null) {
   state.draft = prefill ? { ...prefill } : null;
@@ -1640,7 +1664,7 @@ function catalogResultsMarkup() {
   if (state.catalogQuery.trim().length >= 2) {
     return '<div class="catalog-status">Ничего не найдено. Попробуй другое название — или добавь вручную, книга/тайтл может просто не быть в каталоге.</div>';
   }
-  return '<div class="catalog-status">Начни вводить название — KnigaY сама поищет фильм, сериал, аниме, мангу, книгу или игру. Можно вставить ссылку IMDb, Steam, MyAnimeList, Open Library — или ссылку на любую страницу фильма, книги или игры: KnigaY откроет её в бэкенде и сама найдёт название.</div>';
+  return '<div class="catalog-status">Введи название или вставь ссылку на произведение.</div>';
 }
 // Релевантность выдачи: точное совпадение → совпадение с начала
 // названия → все слова запроса в названии → хотя бы одно слово →
@@ -1723,8 +1747,8 @@ function renderAddModal() {
     esc(d.season || d.progress?.season || "") +
     '" placeholder="Например: 3"></div><div class="field"><label>Продолжительность, мин.</label><input name="runtime" type="number" min="1" value="' +
     esc(d.runtime || "") +
-    '"></div><div class="field"><label>Страниц / глав</label><input name="length" type="number" min="1" value="' +
-    esc(d.pages || d.totalChapters || "") +
+    '"></div><div class="field"><label>Страниц, глав или серий</label><input name="length" type="number" min="1" value="' +
+    esc(d.pages || d.totalChapters || d.totalEpisodes || "") +
     '"></div><div class="field full"><label>Жанры</label><input name="genres" value="' +
     esc((d.genres || []).join(", ")) +
     '"></div><div class="field full"><label>Теги (необязательно)</label><input name="tags" value="' +
@@ -1754,7 +1778,7 @@ function renderAddModal() {
           "</option>",
       )
       .join("") +
-    '</select></div></div><div class="form-actions"><button type="button" class="btn" data-action="back-catalog">Назад к поиску</button><button class="btn btn-primary" type="submit">' +
+    '</select></div></div><div class="form-actions"><button type="button" class="btn" data-action="' + (d.id ? 'close-modal">Отмена' : 'back-catalog">Назад к поиску') + '</button><button class="btn btn-primary" type="submit">' +
     (d.id ? "Сохранить" : "Добавить") +
     "</button></div></form>";
   const catalogTypes = [
@@ -1784,7 +1808,7 @@ function renderAddModal() {
   const catalog =
     '<form id="catalog-search-form"><div class="catalog-search-form"><div class="field"><label for="catalog-query">Название или ссылка</label><input id="catalog-query" name="query" value="' +
     esc(state.catalogQuery) +
-    '" placeholder="Название, ссылка IMDb / Steam / MyAnimeList… или страница произведения" autocomplete="off" autofocus></div>' +
+    '" placeholder="Например, название книги или ссылка Steam" autocomplete="off" autofocus></div>' +
     typeChips +
     '</div><div class="catalog-results">' +
     resultCards +
@@ -1800,6 +1824,7 @@ function renderAddModal() {
 }
 function openDetail(item) {
   if (!item) return;
+  if (item.id !== state.selectedItem?.id) void progressAutoSave.flush();
   state.selectedItem = item;
   state.rating = Number(item.rating || 0);
   const progress = item.progress || {};
@@ -1839,10 +1864,12 @@ function openDetail(item) {
       .join(
         "",
       )}</select></div><div class="field"><label>Часов (примерно)</label><input id="progress-hours" type="number" min="0" step="0.5" value="${esc(progress.hoursPlayed ?? "")}"></div><div class="field"><label>Начата</label><input id="progress-started-at" type="date" value="${esc(dateOnly(progress.startedAt))}"></div><div class="field"><label>Завершена</label><input id="progress-completed-at" type="date" value="${esc(dateOnly(progress.completedAt))}"></div></div><div class="field" style="margin-top:8px"><label>Заметка о прогрессе</label><textarea id="progress-note" placeholder="Где ты сейчас в игре">${esc(progress.note || "")}</textarea></div>`;
-  openModal(`<div class="modal-head"><h2>О произведении</h2><button class="close-btn" data-action="close-modal"></button></div>
-  <div class="detail-layout"><div class="detail-cover">${coverPreview(item, "detail-cover-image")}</div><div><h3 class="detail-title">${esc(item.title)}</h3><div class="detail-meta">${esc(metadata(item))}</div><div class="detail-desc">${esc(item.description || "Описание не добавлено.")}</div><div class="tag-list">${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}${(item.tags || []).map((t) => `<span class="tag" style="opacity:.8">#${esc(t)}</span>`).join("")}</div><div class="modal-note">Статус: ${esc(statusLabel(item.status))}${item.rating ? ` · Твоя оценка: ${item.rating}/10` : ""}</div></div></div>
+  openModal(`<div class="modal-head"><h2>${esc(item.title)}</h2><button class="close-btn" data-action="close-modal"></button></div>
+  <div class="detail-layout"><div class="detail-cover">${coverPreview(item, "detail-cover-image")}</div><div><div class="detail-meta">${esc(metadata(item))}</div>${item.originalTitle && item.originalTitle !== item.title ? `<p class="detail-meta">${esc(item.originalTitle)}</p>` : ""}${item.description ? `<p class="detail-desc">${esc(item.description)}</p>` : ""}<div class="tag-list">${(item.genres || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}${(item.tags || []).map((t) => `<span class="tag" style="opacity:.8">#${esc(t)}</span>`).join("")}</div><div class="modal-note">Статус: ${esc(statusLabel(item.status))}${item.rating ? ` · Твоя оценка: ${item.rating}/10` : ""}</div></div></div>
   <div class="detail-actions"><button class="btn btn-primary" data-action="start-item" data-id="${esc(item.id)}">${item.status === "in_progress" ? "Продолжить" : "Начать"}</button><button class="btn" data-action="complete-item" data-id="${esc(item.id)}">Завершить</button><button class="btn" data-action="snooze-item" data-id="${esc(item.id)}">Отложить</button><button class="btn" data-action="skip-item" data-id="${esc(item.id)}">Не сейчас</button></div>
-  <div class="settings-group"><h3>СОВЕТНИКУ</h3><div class="chip-row">
+  ${progressFields ? `<section class="settings-group"><h3>Прогресс</h3><p class="section-sub">Изменения сохраняются автоматически.</p>${progressFields}</section>` : ""}
+  <details class="detail-section"><summary>Рекомендации и длительность</summary>
+  <div class="settings-group"><div class="chip-row">
     <button class="chip" data-action="feedback" data-kind="liked" data-id="${esc(item.id)}">Понравилось</button>
     <button class="chip" data-action="feedback" data-kind="disliked" data-id="${esc(item.id)}">Не понравилось</button>
     <button class="chip" data-action="feedback" data-kind="want_later" data-id="${esc(item.id)}">Хочу позже</button>
@@ -1850,29 +1877,31 @@ function openDetail(item) {
     <button class="chip" data-action="feedback" data-kind="hidden" data-id="${esc(item.id)}">Не показывать</button>
   </div><div class="section-sub" style="margin-top:6px">Обратная связь влияет на будущие рекомендации по этому жанру и типу.</div>
   ${(item.estimatedMinutes || 0) > 0 || ["book", "manga", "game"].includes(item.type) ? `<div class="form-grid" style="margin-top:8px"><div class="field"><label>Моя оценка длительности, мин</label><div style="display:flex;gap:6px"><input id="est-minutes" type="number" min="0" step="5" value="${esc(item.estimatedMinutes || "")}" placeholder="напр. 40"><button class="btn btn-small" data-action="est-minutes-save" data-id="${esc(item.id)}">ОК</button></div></div></div><div class="section-sub">Учитывается планировщиком для книг, манги и игр без фактической длительности.</div>` : ""}
-  </div>
-  <div class="settings-group" id="franchise-membership"><h3>ФРАНШИЗЫ</h3><div class="section-sub">Загружаем…</div></div>
-  ${progressFields}<div class="settings-group" id="progress-history"><h3>ИСТОРИЯ ПРОГРЕССА</h3><div class="section-sub">Загружаем…</div></div><div class="settings-group"><h3>ТВОЯ ОЦЕНКА</h3><div class="rating-picker">${Array.from({ length: 10 }, (_, i) => `<button data-action="rating" data-value="${i + 1}" class="${state.rating === i + 1 ? "selected" : ""}">${i + 1}</button>`).join("")}</div><div class="field" style="margin-top:8px"><label>Личная заметка (необязательно)</label><textarea id="rating-note" placeholder="Что понравилось или запомнилось">${esc(item.ratingNote || "")}</textarea></div><button class="btn btn-primary btn-small" data-action="save-rating" data-id="${esc(item.id)}">Сохранить оценку</button></div>
-  <div class="form-actions"><button class="btn" data-action="add-to-collection" data-id="${esc(item.id)}">В коллекцию</button><button class="btn" data-action="edit-item" data-id="${esc(item.id)}">Изменить</button>${canRefetchCover(item) ? `<button class="btn" data-action="refetch-cover" data-id="${esc(item.id)}" ${state.refetchingCover ? "disabled" : ""}>${state.refetchingCover ? "Обновляем…" : "Обновить обложку"}</button>` : ""}<button class="btn btn-danger" data-action="delete-item" data-id="${esc(item.id)}">Удалить</button></div>`);
+  </div></details>
+  <details class="detail-section"><summary>История прогресса и франшизы</summary><div class="settings-group" id="franchise-membership"><h3>Франшизы</h3><div class="section-sub">Загружаем…</div></div>
+  <div class="settings-group" id="progress-history"><h3>История прогресса</h3><div class="section-sub">Загружаем…</div></div></details><div class="settings-group"><h3>Твоя оценка</h3><div class="rating-picker">${Array.from({ length: 10 }, (_, i) => `<button data-action="rating" data-value="${i + 1}" class="${state.rating === i + 1 ? "selected" : ""}">${i + 1}</button>`).join("")}</div><div class="field" style="margin-top:8px"><label>Личная заметка (необязательно)</label><textarea id="rating-note" placeholder="Что понравилось или запомнилось">${esc(item.ratingNote || "")}</textarea></div><button class="btn btn-primary btn-small" data-action="save-rating" data-id="${esc(item.id)}">Сохранить оценку</button></div>
+  <div class="form-actions"><button class="btn" data-action="add-to-collection" data-id="${esc(item.id)}">В коллекцию</button><button class="btn" data-action="edit-item" data-id="${esc(item.id)}">Изменить</button>${canRefetchCover(item) ? `<button class="btn" data-action="refetch-cover" data-id="${esc(item.id)}" ${state.refetchingCover ? "disabled" : ""}>${state.refetchingCover ? "Обновляем…" : "Обновить обложку"}</button>` : ""}<button class="btn btn-danger" data-action="delete-item" data-id="${esc(item.id)}">Удалить</button></div>`, "detail-modal");
   void loadDetailExtras(item);
 }
 
 // Догрузка карточки: франшизы записи и история значимых изменений прогресса.
 async function loadDetailExtras(item) {
+  const membershipBox = document.getElementById("franchise-membership");
+  const historyBox = document.getElementById("progress-history");
   try {
     const memberships = (await api.franchisesOfItem(item.id)) || [];
-    const box = document.getElementById("franchise-membership");
-    if (box) {
-      box.innerHTML = `<h3>ФРАНШИЗЫ</h3>${memberships.length ? memberships.map((f) => `<div class="setting-row"><div>${esc(f.title)}<small>${f.partCount} частей</small></div><button class="btn btn-small" data-action="go-franchise" data-id="${esc(f.id)}">Открыть</button></div>`).join("") : `<div class="section-sub">Не входит ни в одну франшизу. Объединить можно в разделе «Коллекции».</div>`}`;
+    const box = membershipBox;
+    if (box?.isConnected) {
+      box.innerHTML = `<h3>Франшизы</h3>${memberships.length ? memberships.map((f) => `<div class="setting-row"><div>${esc(f.title)}<small>${f.partCount} частей</small></div><button class="btn btn-small" data-action="go-franchise" data-id="${esc(f.id)}">Открыть</button></div>`).join("") : `<div class="section-sub">Франшизы не назначены.</div>`}`;
     }
   } catch {
-    // Франшизы — необязательный блок карточки; ошибка не мешает остальному.
+    if (membershipBox?.isConnected) membershipBox.textContent = "Не удалось загрузить франшизы.";
   }
   try {
     const history = (await api.getProgressHistory(item.id)) || [];
-    const box = document.getElementById("progress-history");
-    if (box) {
-      box.innerHTML = `<h3>ИСТОРИЯ ПРОГРЕССА</h3>${
+    const box = historyBox;
+    if (box?.isConnected) {
+      box.innerHTML = `<h3>История прогресса</h3>${
         history.length
           ? history
               .slice(0, 8)
@@ -1895,7 +1924,7 @@ async function loadDetailExtras(item) {
       }`;
     }
   } catch {
-    // История прогресса — необязательный блок.
+    if (historyBox?.isConnected) historyBox.textContent = "Не удалось загрузить историю прогресса.";
   }
 }
 function openAdvent(calendar = state.seasonal) {
@@ -1925,15 +1954,6 @@ async function handleClick(e) {
   try {
     if (action === "retry") {
       await init();
-    } else if (action === "home-tab") {
-      // Клик по уже активной вкладке не должен перерисовывать экран:
-      // повторная анимация страницы выглядит как «скачок» (жалоба №1).
-      if (state.page === "home") {
-        setNav();
-        return;
-      }
-      state.page = "home";
-      await render();
     } else if (action === "check-updates") {
       const status = document.getElementById("update-status");
       const tauri = window.__TAURI__;
@@ -1963,46 +1983,41 @@ async function handleClick(e) {
           status.textContent =
             "Не получилось: " +
             String((updateError && updateError.message) || updateError);
+      } finally {
         button.disabled = false;
       }
     } else if (action === "go-library") {
-      state.page = "library";
-      state.libraryType = "all";
-      await render();
+      await navigate("library");
     } else if (action === "go-progress") {
-      state.page = "progress";
-      await render();
+      await navigate("progress");
     } else if (action === "go-profile") {
-      state.page = "profile";
-      await render();
+      await navigate("profile");
     } else if (action === "go-events") {
-      state.page = "events";
-      await render();
+      await navigate("events");
     } else if (action === "go-plan") {
-      state.page = "plan";
-      await render();
+      await navigate("plan");
     } else if (action === "go-collections") {
-      state.page = "collections";
-      await render();
+      await navigate("collections");
     } else if (action === "go-stats") {
-      state.page = "stats";
-      await render();
+      await navigate("stats");
     } else if (action === "go-franchise") {
+      closeModal();
       state.collectionPage = null;
-      state.franchisePage = button.dataset.id;
+      state.franchisePage = id;
       state.page = "franchise";
       await render();
     } else if (action === "go-completed") {
-      state.page = "library";
       state.libraryStatus = "completed";
-      await render();
+      state.libraryType = "all";
+      state.query = "";
+      await navigate("library");
     } else if (action === "add") {
       openAdd();
     } else if (action === "search") {
-      state.page = "library";
-      state.query = "";
-      await render();
-      document.getElementById("library-search")?.focus();
+      if (state.page !== "library" || state.collectionPage) await navigate("library");
+      const search = document.getElementById("library-search");
+      search?.focus();
+      search?.select();
     } else if (action === "detail") {
       openDetail(item);
     }
@@ -2013,29 +2028,19 @@ async function handleClick(e) {
       await refresh();
       await render();
       notify("Добавлено в «Продолжить»");
-    } else if (action === "time") {
-      state.timeMinutes = Number(button.dataset.value);
-      await renderHome();
-    } else if (action === "mood") {
-      state.mood = button.dataset.value;
-      await renderHome();
     } else if (action === "refresh-recs") {
       const previousItemIds = state.recommendations.map((item) => item.id);
       await api.recordAction(null, "recommendations_refreshed", {
         context: currentContext(),
         previousItemIds,
       });
-      await renderHome();
-      notify("Подборка обновлена");
+      if (state.page === "home") await renderHome();
     } else if (action === "cancel-recs") {
       cancelRecommendations();
     } else if (action === "retry-recs") {
       await loadRecommendations();
     } else if (action === "open-rec-history") {
       state.page = "recHistory";
-      await render();
-    } else if (action === "go-profile") {
-      state.page = "profile";
       await render();
     } else if (action === "retry-rec-history") {
       await renderRecHistory();
@@ -2052,12 +2057,18 @@ async function handleClick(e) {
       } catch (err) {
         notify(errorMessage(err, "Не удалось очистить историю"));
       }
-    } else if (action === "type-filter") {
-      state.libraryType = button.dataset.value;
-      syncLibraryFilters("type", state.libraryType);
-    } else if (action === "status-filter") {
-      state.libraryStatus = button.dataset.value;
-      syncLibraryFilters("status", state.libraryStatus);
+    } else if (action === "clear-library-filters") {
+      state.libraryType = "all";
+      state.libraryStatus = "all";
+      state.query = "";
+      renderLibrary();
+      document.getElementById("library-search")?.focus();
+    } else if (action === "library-view") {
+      state.libraryView = button.dataset.value;
+      for (const option of view.querySelectorAll("[data-action='library-view']")) {
+        option.setAttribute("aria-pressed", String(option === button));
+      }
+      updateLibraryResults();
     } else if (action === "add-tab") {
       state.modalTab = button.dataset.value;
       renderAddModal();
@@ -2128,14 +2139,10 @@ async function handleClick(e) {
         renderAddModal();
       }
     } else if (action === "start-item" && item) {
-      const extra = {};
-      if (["series", "anime"].includes(item.type))
-        extra.progress = item.progress || { season: 1, episode: 1 };
-      if (item.type === "manga")
-        extra.progress = item.progress || { chapter: 0 };
-      if (item.type === "book")
-        extra.progress = item.progress || { page: 0, percent: 0 };
-      await api.startItem(item.id, extra);
+      await progressAutoSave.flush();
+      const latest = getItem(item.id) || item;
+      const defaults = { series: { season: 1, episode: 1 }, anime: { season: 1, episode: 1 }, manga: { chapter: 0 }, book: { page: 0 } };
+      await api.startItem(item.id, { progress: latest.progress || defaults[item.type] });
       await afterItemChange();
       notify("Перемещено в «Продолжить»");
     } else if (action === "continue-item" && item) {
@@ -2155,10 +2162,7 @@ async function handleClick(e) {
       notify("Помечено как брошенное — всегда можно вернуть в полке");
     } else if (action === "retry-continue") {
       await render();
-    } else if (action === "go-collections") {
-      state.page = "collections";
-      state.franchisePage = null;
-      await render();
+
     } else if (action === "plan-type") {
       const value = button.dataset.value;
       const list = state.planDraft.types;
@@ -2172,9 +2176,7 @@ async function handleClick(e) {
         15,
         Number(document.getElementById("plan-time")?.value || 120),
       );
-      state.planDraft.date =
-        document.getElementById("plan-date")?.value ||
-        new Date().toISOString().slice(0, 10);
+      state.planDraft.date = document.getElementById("plan-date")?.value || localDate();
       state.planDraft.mood =
         document.getElementById("plan-mood")?.value || "any";
       state.planDraft.count = Number(
@@ -2200,7 +2202,12 @@ async function handleClick(e) {
         notify(errorMessage(err, "Не удалось собрать план"));
       }
       state.planLoading = false;
+      if (btn?.isConnected) {
+        btn.disabled = false;
+        btn.textContent = "Собрать план";
+      }
       renderPlanSuggestions();
+      if (!state.planSuggestions.length) notify("Подходящих произведений для плана нет");
     } else if (action === "plan-save") {
       if (!state.planSuggestions.length) return;
       const entries = state.planSuggestions.map((s, index) => ({
@@ -2245,21 +2252,21 @@ async function handleClick(e) {
         entries[index].status =
           entries[index].status === "done" ? "planned" : "done";
         // Фактическое время: пользовательская оценка или runtime, если известны.
-        const item = getItem(entries[index].item_id);
+        const item = getItem(entries[index].itemId ?? entries[index].item_id);
         const minutes =
           item?.estimatedMinutes ||
           (["movie", "video", "game", "series", "anime"].includes(item?.type)
             ? item?.runtime
             : null);
-        entries[index].actual_minutes =
+        entries[index].actualMinutes =
           entries[index].status === "done" && minutes ? minutes : null;
       } else {
         entries[index].status =
           entries[index].status === "skipped" ? "planned" : "skipped";
       }
       try {
-        await api.updatePlan(id, entries);
-        plan.entries = entries;
+        const updated = await api.updatePlan(id, entries);
+        plan.entries = updated?.entries || entries;
         await renderSavedPlans();
       } catch (err) {
         notify(errorMessage(err, "Не удалось обновить план"));
@@ -2276,8 +2283,8 @@ async function handleClick(e) {
       entries[swap].position = position;
       const reordered = entries.sort((a, b) => a.position - b.position);
       try {
-        await api.updatePlan(id, reordered);
-        plan.entries = reordered;
+        const updated = await api.updatePlan(id, reordered);
+        plan.entries = updated?.entries || reordered;
         await renderSavedPlans();
       } catch (err) {
         notify(errorMessage(err, "Не удалось изменить порядок"));
@@ -2461,24 +2468,30 @@ async function handleClick(e) {
       const minutes = Number(
         document.getElementById("est-minutes")?.value || 0,
       );
-      await api.updateItem(item.id, {
+      const updated = await api.updateItem(item.id, {
         estimatedMinutes: minutes > 0 ? minutes : null,
       });
+      applyItemUpdate(updated);
       notify("Оценка длительности сохранена");
     } else if (action === "pref-type") {
       state.prefTypeScope = button.dataset.value;
       renderProfile();
+      restoreSettingFocus(button);
     } else if (action === "complete-item" && item) {
+      await progressAutoSave.flush();
+      closeModal();
       await api.completeItem(item.id);
       await refresh();
-      const updated = getItem(id);
-      openDetail(updated);
+      await render();
+      openDetail(getItem(id));
       notify("Отмечено как завершённое");
     } else if (action === "snooze-item" && item) {
+      await progressAutoSave.flush();
       await api.snoozeItem(item.id, {});
       await afterItemChange();
       notify("Отложено на потом");
     } else if (action === "skip-item" && item) {
+      await progressAutoSave.flush();
       await api.skipItem(item.id);
       // Возвращаемся на текущий экран с обновлёнными данными, а не
       // уводим пользователя на главную откуда бы то ни было.
@@ -2502,11 +2515,13 @@ async function handleClick(e) {
         notify("Выбери оценку от 1 до 10");
         return;
       }
+      await progressAutoSave.flush();
       await api.rateItem(item.id, state.rating, note);
       await refresh();
       openDetail(getItem(id));
       notify("Оценка сохранена");
     } else if (action === "refetch-cover" && item) {
+      await progressAutoSave.flush();
       await refetchCover(item.id);
     } else if (action === "edit-item" && item) {
       closeModal();
@@ -2517,6 +2532,7 @@ async function handleClick(e) {
         "Удалить",
       );
       if (!ok) return;
+      await progressAutoSave.flush();
       await api.deleteItem(item.id);
       closeModal();
       await refresh();
@@ -2564,6 +2580,7 @@ async function handleClick(e) {
       const col = state.collections.find((x) => x.id === id);
       if (col) collectionModalForm(col);
     } else if (action === "open-collection") {
+      closeModal();
       state.page = "library";
       state.collectionPage = id;
       await render();
@@ -2581,7 +2598,7 @@ async function handleClick(e) {
       try {
         await api.deleteCollection(id);
         await refresh();
-        closeModal();
+        await render();
         renderCollectionsModal();
         notify("Коллекция удалена");
       } catch (err) {
@@ -2682,7 +2699,10 @@ async function handleClick(e) {
       }
       const updated = await api.updatePreferences(prefsPayload);
       state.preferences = updated;
-      renderProfile();
+      if (state.page === "profile") {
+        renderProfile();
+        restoreSettingFocus(button);
+      }
     } else if (action === "genre-toggle") {
       const g = button.dataset.value;
       let payload;
@@ -2700,7 +2720,10 @@ async function handleClick(e) {
         payload = { typeGenres };
       }
       state.preferences = await api.updatePreferences(payload);
-      renderProfile();
+      if (state.page === "profile") {
+        renderProfile();
+        restoreSettingFocus(button);
+      }
       notify("Предпочтения обновлены");
     } else if (
       action === "backdrop-close" &&
@@ -2896,6 +2919,7 @@ async function addCatalogResult(index) {
     closeModal();
     await refresh();
     state.page = "library";
+    state.collectionPage = null;
     state.libraryType = "all";
     state.libraryStatus = "all";
     state.query = "";
@@ -2910,6 +2934,8 @@ async function afterItemChange() {
   await refresh();
   await render();
 }
+
+const savingForms = new WeakSet();
 
 async function handleSubmit(e) {
   if (e.target.id === "catalog-search-form") {
@@ -2955,9 +2981,7 @@ async function handleSubmit(e) {
       state.addToCollectionItem = null;
       closeModal();
       await refresh();
-      if (state.page === "library" && !state.collectionPage)
-        renderCollectionsModal();
-      else await render();
+      await render();
     } catch (err) {
       notify(errorMessage(err, "Не удалось сохранить коллекцию"));
     }
@@ -2965,7 +2989,9 @@ async function handleSubmit(e) {
   }
   if (e.target.id !== "item-form") return;
   e.preventDefault();
-  const f = new FormData(e.target);
+  const form = e.target;
+  if (savingForms.has(form)) return;
+  const f = new FormData(form);
   const d = Object.fromEntries(f.entries());
   const payload = {
     title: d.title.trim(),
@@ -2996,6 +3022,13 @@ async function handleSubmit(e) {
       episode: state.draft?.progress?.episode || 1,
     };
   }
+  if (!payload.title) {
+    notify("Введи название произведения");
+    return;
+  }
+  savingForms.add(form);
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
   try {
     if (state.draft?.id) {
       await api.updateItem(state.draft.id, payload);
@@ -3019,7 +3052,7 @@ async function handleSubmit(e) {
         seasons: state.draft.seasons || null,
         provider: state.draft.provider || "",
         providerId: state.draft.providerId || "",
-        sourceUrl: state.draft.sourceUrl || null,
+        sourceUrl: payload.sourceUrl,
       };
       await api.createItemFromCatalog(found, {
         title: payload.title,
@@ -3044,6 +3077,9 @@ async function handleSubmit(e) {
     state.draft = null;
   } catch (err) {
     notify(errorMessage(err, "Не удалось сохранить произведение"));
+  } finally {
+    savingForms.delete(form);
+    submit.disabled = false;
   }
 }
 async function handleInput(e) {
@@ -3088,8 +3124,16 @@ async function handleChange(e) {
     notify("Веса обновлены");
     return;
   }
-  if (e.target.id === "sort-select") {
-    state.sort = e.target.value;
+  if (e.target.id === "theme-select") {
+    theme = applyTheme(e.target.value);
+    try { localStorage.setItem(themeKey, theme); } catch { notify("Тема сохранена до закрытия окна"); }
+  } else if (e.target.id === "recommendation-time" || e.target.id === "recommendation-mood") {
+    if (e.target.id === "recommendation-time") state.timeMinutes = Number(e.target.value);
+    else state.mood = e.target.value;
+    await renderHome();
+  } else if (["sort-select", "type-select", "status-select"].includes(e.target.id)) {
+    const keys = { "sort-select": "sort", "type-select": "libraryType", "status-select": "libraryStatus" };
+    state[keys[e.target.id]] = e.target.value;
     updateLibraryResults();
   } else if (e.target.id === "rec-retention") {
     try {
@@ -3106,7 +3150,10 @@ async function handleChange(e) {
       [key]: e.target.checked,
     });
     await refresh();
-    renderProfile();
+    if (state.page === "profile") {
+      renderProfile();
+      view.querySelector(`[data-setting="${key}"]`)?.focus({ preventScroll: true });
+    }
     notify("Настройка сохранена");
   } else if (
     // Смена типа в форме добавления показывает/прячет поле «Сезон» —
@@ -3126,6 +3173,7 @@ async function handleChange(e) {
       await api.importBackup(e.target.files[0]);
       await refresh();
       state.page = "home";
+      state.collectionPage = null;
       await render();
       notify("Резервная копия восстановлена");
     } catch (err) {
@@ -3134,30 +3182,89 @@ async function handleChange(e) {
   }
 }
 
-view.addEventListener("click", handleClick);
-modalRoot.addEventListener("click", handleClick);
-bottomNav.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-page]");
-  if (!b) return;
-  // Тап по активной вкладке не перерисовывает страницу: она уже
-  // перед глазами, а повторный page-in анимируется как прыжок
-  // (жалоба №1: «жмёшь одну и ту же кнопку — она скачет»).
-  // Выход из коллекции при этом работает: collectionPage отличается.
-  if (state.page === b.dataset.page && !state.collectionPage) {
-    setNav();
+async function navigate(page) {
+  closeModal();
+  state.collectionPage = null;
+  state.franchisePage = null;
+  state.page = page;
+  await render();
+}
+
+function activeDialog() {
+  return document.querySelector("body > .modal-backdrop .modal") || modalRoot.querySelector(".modal");
+}
+
+document.addEventListener("keydown", (event) => {
+  const dialog = activeDialog();
+  if (dialog && event.key === "Escape") {
+    event.preventDefault();
+    const cancel = dialog.querySelector("[data-x='no']");
+    if (cancel) cancel.click();
+    else closeModal();
     return;
   }
-  state.page = b.dataset.page;
-  await render();
+  if (dialog && event.key === "Tab") {
+    const controls = [...dialog.querySelectorAll("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href], [tabindex='0']")]
+      .filter((element) => element.tabIndex >= 0 && element.getClientRects().length);
+    const first = controls[0];
+    const last = controls.at(-1);
+    const current = document.activeElement;
+    if (!controls.includes(current) || (event.shiftKey ? current === first : current === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+    return;
+  }
+  const disclosure = event.target.closest?.(".continue-menu[open]");
+  if (!dialog && event.key === "Escape" && disclosure) {
+    event.preventDefault();
+    disclosure.open = false;
+    disclosure.querySelector("summary").focus();
+    return;
+  }
+  if (!dialog && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    appBar.querySelector("[data-action='search']").click();
+  }
 });
+
+view.addEventListener("click", handleClick);
+modalRoot.addEventListener("click", handleClick);
+appBar.addEventListener("click", handleClick);
+workspaceNav.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-page]");
+  if (!button || (state.page === button.dataset.page && !state.collectionPage)) return;
+  await navigate(button.dataset.page);
+});
+
+const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+appBar.addEventListener("click", async (event) => {
+  const action = event.target.closest("[data-window]")?.dataset.window;
+  if (!action || !appWindow) return;
+  try {
+    if (action === "close") await progressAutoSave.flush();
+    await appWindow[action]();
+  } catch (error) {
+    notify(errorMessage(error, "Не удалось изменить состояние окна"));
+  }
+});
+
 view.addEventListener("submit", handleSubmit);
 modalRoot.addEventListener("submit", handleSubmit);
 view.addEventListener("submit", handleEventSubmit);
 modalRoot.addEventListener("submit", handleEventSubmit);
 view.addEventListener("input", handleInput);
 modalRoot.addEventListener("input", handleInput);
-view.addEventListener("change", handleChange);
-modalRoot.addEventListener("change", handleChange);
+function applyControlChange(event) {
+  void handleChange(event).catch((error) => {
+    const field = event.target;
+    if (field.matches("[data-setting]")) field.checked = state.preferences[field.dataset.setting] !== false;
+    if (field.matches("[data-weight]")) field.value = state.preferences.recommendationWeights?.[field.dataset.weight] ?? 1;
+    notify(errorMessage(error, "Не удалось сохранить настройку"));
+  });
+}
+view.addEventListener("change", applyControlChange);
+modalRoot.addEventListener("change", applyControlChange);
 
 // Прогресс в карточке произведения сохраняется сам — по мере ввода и при
 // закрытии окна. Кнопка «Сохранить прогресс» убрана: «я ввёл 4 и закрыл,
@@ -3166,15 +3273,18 @@ modalRoot.addEventListener("change", handleChange);
 // progress_updated атомарно пишутся вместе.
 const progressAutoSave = {
   timer: null,
-  saved: null,
+  dirty: false,
+  pending: Promise.resolve(),
   inputIds:
     "#progress-season,#progress-episode,#progress-chapter,#progress-volume,#progress-page,#progress-percent,#progress-episodes-watched,#progress-watched,#progress-watched-at,#progress-replays,#progress-season-completed,#progress-play-status,#progress-started-at,#progress-completed-at,#progress-hours,#progress-note",
   collect() {
     const item = state.selectedItem;
     if (!item) return null;
     const progress = { ...(item.progress || {}) };
-    const num = (id, fallback) =>
-      Number(document.getElementById(id)?.value || "") || fallback;
+    const num = (id, fallback) => {
+      const field = document.getElementById(id);
+      return Number.isFinite(field?.valueAsNumber) ? field.valueAsNumber : fallback;
+    };
     const dateVal = (id) => {
       const raw = document.getElementById(id)?.value || "";
       return raw.length >= 10 ? `${raw}T12:00:00Z` : null;
@@ -3258,64 +3368,36 @@ const progressAutoSave = {
     }
     return progress;
   },
-  isDirty(progress) {
-    return (
-      JSON.stringify(progress) !==
-      JSON.stringify(this.saved || state.selectedItem?.progress || null)
-    );
-  },
   schedule() {
-    if (this.timer) clearTimeout(this.timer);
-    // Пауза в полсекунды: набрал число — само сохранилось, без кнопок.
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.save("Прогресс сохранён");
-    }, 500);
+    this.dirty = true;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => { void this.flush("Прогресс сохранён"); }, 500);
   },
-  // Мгновенный слив отложенного сохранения (например, при закрытии окна).
-  flush() {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
+  flush(message) {
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.dirty) return this.pending;
     const item = state.selectedItem;
     const progress = this.collect();
-    if (!item || !progress || !this.isDirty(progress)) return;
-    this.saved = progress;
-    api
-      .updateProgress(item.id, progress)
-      .then(async (updated) => {
-        if (applyItemUpdate(updated)) {
-          patchProgressRows(updated);
-          await refreshStatsOnly();
-        } else {
-          await refresh();
-        }
-      })
-      .catch((err) => {
-        console.warn("Не удалось сохранить прогресс при закрытии", err);
-      });
-  },
-  async save(toastText) {
-    const item = state.selectedItem;
-    const progress = this.collect();
-    if (!item || !progress || !this.isDirty(progress)) return;
-    this.saved = progress;
-    try {
+    const dialog = modalRoot.firstElementChild;
+    this.dirty = false;
+    if (!item || !progress) return this.pending;
+    this.pending = this.pending.then(async () => {
       const updated = await api.updateProgress(item.id, progress);
-      // Обновляем только эту запись и зависимые сводки, без перечитывания
-      // всей библиотеки; модалка не перерисовывается — фокус остаётся.
       if (applyItemUpdate(updated)) {
         patchProgressRows(updated);
-        await refreshStatsOnly();
       } else {
         await refresh();
       }
-      state.selectedItem = getItem(item.id) || state.selectedItem;
-      if (toastText) notify(toastText);
-    } catch (err) {
-      notify(errorMessage(err, "Ошибка сохранения прогресса"));
-    }
+      if (dialog?.isConnected && state.selectedItem?.id === item.id) {
+        state.selectedItem = getItem(item.id) || state.selectedItem;
+      }
+      if (message) notify(message);
+    }).catch((error) => {
+      if (dialog?.isConnected && state.selectedItem?.id === item.id) this.dirty = true;
+      notify(errorMessage(error, "Не удалось сохранить прогресс"));
+    });
+    return this.pending;
   },
 };
 for (const eventType of ["input", "change"]) {
@@ -3359,7 +3441,7 @@ async function refetchCover(id) {
 api.listenCatalogEvents(handleCatalogProgress, handleCatalogDone);
 
 async function init() {
-  view.innerHTML = '<div class="loading">Открываем твою полку…</div>';
+  view.innerHTML = '<div class="loading" role="status">Открываем твою полку…</div>';
   try {
     await refresh();
     await render();

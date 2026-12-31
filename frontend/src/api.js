@@ -1570,6 +1570,7 @@ export const api = {
     const s = getDemoState();
     const live = s.items.filter((x) => !x.deletedAt);
     const worthy = live.filter((item) => {
+      if (["completed", "dropped", "deferred"].includes(item.status)) return false;
       if (item.type === "game") {
         if (["in_progress", "paused"].includes(item.status)) return true;
         return ["playing", "on_hold"].includes(item.progress?.playStatus || "");
@@ -2679,7 +2680,7 @@ function smartPercent(item) {
   return null;
 }
 // Этап B (demo): честный процент и сводка прогресса для раздела «Продолжить».
-function continuePercent(item) {
+export function continuePercent(item) {
   const p = item.progress || {};
   const clamp = (v) => Math.max(0, Math.min(100, v));
   if (item.type === "book") {
@@ -2700,7 +2701,7 @@ function continuePercent(item) {
   }
   return null;
 }
-function continueSummary(item) {
+export function continueSummary(item) {
   const p = item.progress || {};
   switch (item.type) {
     case "movie":
