@@ -1,18 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 600" role="img" aria-label="ПРИБЫТИЕ">
 <defs>
- <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1b242c"/><stop offset=".58" stop-color="#667d80"/><stop offset="1" stop-color="#0c0d0e"/></linearGradient>
- <radialGradient id="r"><stop stop-color="#d1b49a" stop-opacity=".8"/><stop offset="1" stop-color="#d1b49a" stop-opacity="0"/></radialGradient>
- <filter id="n"><feTurbulence type="fractalNoise" baseFrequency=".65" numOctaves="3" stitchTiles="stitch"/><feColorMatrix values=".45 0 0 0 .1 .45 0 0 0 .1 .45 0 0 0 .1 0 0 0 .18 0"/></filter>
- <linearGradient id="shade" x2="0" y2="1"><stop stop-color="#050607" stop-opacity="0"/><stop offset="1" stop-color="#050607" stop-opacity=".9"/></linearGradient>
+ <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#0b394a"/><stop offset=".68" stop-color="#fcd89b"/></linearGradient>
+ <linearGradient id="ink" x2="0" y2="1"><stop stop-color="#080c17" stop-opacity="0"/><stop offset="1" stop-color="#060811" stop-opacity=".95"/></linearGradient>
 </defs>
-<rect width="400" height="600" fill="url(#g)"/>
-<circle cx="286" cy="188" r="150" fill="url(#r)" opacity=".8"/>
-<path d="M0 400 Q100 280 205 376 T400 340 V600 H0Z" fill="#090b0d" opacity=".42"/>
-<path d="M0 466 L130 300 225 435 315 270 400 380 V600 H0Z" fill="#1b242c" opacity=".45"/>
-<path d="M0 0 H400 V600 H0Z" fill="url(#shade)"/>
-<rect width="400" height="600" filter="url(#n)" opacity=".3"/>
-<g fill="#d1b49a" opacity=".75"><path d="M36 40h45v2H36z"/><circle cx="350" cy="50" r="2"/><circle cx="337" cy="70" r="1.5"/><circle cx="48" cy="140" r="1.5"/></g>
-<text x="30" y="480" fill="#f0e9dd" font-family="Georgia,serif" font-size="38" letter-spacing="1">ARRIVAL</text>
-<text x="32" y="510" fill="#d1b49a" font-family="Arial,sans-serif" font-size="11" letter-spacing="3">A NEW LANGUAGE</text>
-<path d="M32 535h336" stroke="#d1b49a" stroke-opacity=".55"/>
+<path fill="url(#sky)" d="M0 0h400v600H0z"/>
+<circle cx="250" cy="220" r="101" fill="#fff1c8"/><ellipse cx="187" cy="210" rx="56" ry="155" transform="rotate(18 187 210)" fill="#112129"/><ellipse cx="196" cy="211" rx="47" ry="152" transform="rotate(18 196 211)" fill="#203841"/><path d="M0 302L97 362 170 388 315 312 400 283V600H0Z" fill="#536c72"/><path d="M0 350L127 393 242 401 400 331V600H0Z" fill="#284355"/><path d="M0 434Q210 370 400 418V600H0Z" fill="#0e2429"/><circle cx="232" cy="383" r="5" fill="#081419"/><path d="M225 402l4-16h7l4 16Z" fill="#081419"/>
+<path fill="url(#ink)" d="M0 347h400v253H0z"/>
+<text x="200" y="530" text-anchor="middle" fill="#fff5df" font-family="Georgia,serif" font-size="39" letter-spacing="3">ПРИБЫТИЕ</text>
 </svg>

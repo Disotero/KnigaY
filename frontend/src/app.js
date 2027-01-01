@@ -74,6 +74,8 @@ const state = {
   libraryType: "all",
   libraryStatus: "all",
   libraryView: "grid",
+  filtersOpen: false,
+  tuneOpen: false,
   query: "",
   sort: "added",
   selectedItem: null,
@@ -158,6 +160,10 @@ function esc(value = "") {
   );
 }
 const ICON_PATHS = {
+  tune: '<path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
+  arrow: '<path d="m9 5 7 7-7 7"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+  chart: '<path d="M5 19v-5m7 5V5m7 14V9"/>',
   search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/>',
   book: '<path d="M12 7c-2-2-5-3-9-2v14c4-1 7 0 9 2m0-14c2-2 5-3 9-2v14c-4-1-7 0-9 2m0-14v14"/>',
   play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/>',
@@ -249,10 +255,21 @@ window.addEventListener(
   },
   true,
 );
-window.addEventListener(
+document.addEventListener(
   "load",
   (event) => {
     const img = event.target;
+    // A wide game banner loses its title when cropped to a portrait poster.
+    if (img?.dataset?.itemId && img.matches(".poster > img, .feature-cover > img, .detail-cover > img") &&
+        img.naturalWidth > img.naturalHeight * 0.81 && !img.dataset.fallback) {
+      img.parentElement.querySelector(".art-backdrop")?.remove();
+      img.parentElement.classList.add("wide-art");
+      const backdrop = document.createElement("img");
+      backdrop.className = "art-backdrop";
+      backdrop.alt = "";
+      backdrop.src = img.src;
+      img.parentElement.prepend(backdrop);
+    }
     // После подмены на заглушку (dataset.fallback) загрузка успешна,
     // но запись остаётся битой — из набора не убираем.
     if (
@@ -421,16 +438,38 @@ function sectionHead(title, link = "", sub = "", label = "Смотреть вс�
 function posterCard(item, showRating = true) {
   const facts = [typeLabel(item.type), item.year].filter(Boolean).join(" · ");
   return `<button type="button" class="poster-card" data-action="detail" data-id="${esc(item.id)}" title="${esc(item.title)}">
-    <span class="poster">${coverPreview(item, "poster-cover")}</span>
+    <span class="poster">${coverPreview(item, "poster-cover")}${showRating && item.rating ? `<span class="poster-score" aria-label="Оценка ${Number(item.rating)} из 10">${Number(item.rating).toFixed(1)}</span>` : ""}</span>
     <span class="poster-info"><span class="poster-title">${esc(item.title)}</span>
     <span class="poster-meta">${esc(facts)}</span>
-    <span class="poster-status">${esc(statusLabel(item.status))}${showRating && item.rating ? ` · ${Number(item.rating).toFixed(1)}/10` : ""}</span></span>
+    <span class="poster-status">${esc(statusLabel(item.status))}</span></span>
   </button>`;
 }
 
-function horizontalCards(items) {
-  return items.length ? `<div class="horizontal-row">${items.map((item) => posterCard(item)).join("")}</div>` : "";
+function horizontalCards(items, renderItem = posterCard) {
+  if (!items.length) return "";
+  return `<div class="rail">
+    <div tabindex="0" role="group" aria-label="Ряд произведений" class="horizontal-row">${items.map(item => renderItem(item)).join("")}</div>
+    <button class="rail-back" data-action="rail-back" aria-label="Прокрутить влево" hidden>${uiIcon("arrow")}</button>
+    <button class="rail-next" data-action="rail-next" aria-label="Прокрутить вправо" hidden>${uiIcon("arrow")}</button>
+  </div>`;
 }
+
+function updateRail(row) {
+  const max = row.scrollWidth - row.clientWidth;
+  row.parentElement.classList.toggle("scrollable", max > 5);
+  row.nextElementSibling.hidden = row.scrollLeft <= 5;
+  row.nextElementSibling.nextElementSibling.hidden = row.scrollLeft >= max - 5;
+}
+view.addEventListener("scroll", event => {
+  if (event.target.matches?.(".horizontal-row")) updateRail(event.target);
+}, true);
+const rails = new ResizeObserver(entries => {
+  for (const {target} of entries) if (target.isConnected) updateRail(target);
+});
+new MutationObserver(() => {
+  rails.disconnect();
+  view.querySelectorAll(".horizontal-row").forEach(row => rails.observe(row));
+}).observe(view, {childList:true, subtree:true});
 
 function currentContext() {
   return {
@@ -643,7 +682,8 @@ function renderHomeMarkup() {
     ["in_progress", "paused"].includes(item.status) ||
     (item.type === "game" && item.status === "want" && ["playing", "on_hold"].includes(item.progress?.playStatus)),
   );
-  const recent = [...state.items].sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0)).slice(0, 8);
+  const shown = new Set([featured, ...started.slice(0, 10), ...state.recommendations].map(item => item?.id));
+  const recent = state.items.filter(item => !shown.has(item.id)).sort((a, b) => new Date(b.addedAt || 0) - new Date(a.addedAt || 0)).slice(0, 8);
   const otherRecs = state.recommendations.filter((item) => item.id !== featured?.id);
   const active = document.activeElement;
   const control = view.contains(active) && active.dataset.action
@@ -651,14 +691,20 @@ function renderHomeMarkup() {
     : null;
 
   view.innerHTML = `
-    <header class="page-header">
-      <div><h1 class="page-title">Подборка</h1><p class="page-caption">Из твоей медиатеки</p></div>
-      <div class="page-header-actions"><button class="text-link" data-action="go-events">События</button><button class="text-link" data-action="go-stats">Статистика</button></div>
+    <header class="page-header home-head">
+      <h1 class="page-title">Подборка</h1>
+      <div class="page-header-actions">
+        <button class="text-link" data-action="go-events">${uiIcon("calendar",17)}События</button>
+        <button class="text-link" data-action="go-stats">${uiIcon("chart",17)}Статистика</button>
+      </div>
     </header>
     ${state.items.length ? `
-      <section class="recommendations">
-        ${sectionHead("Что открыть", "refresh-recs", "", "Обновить")}
-        <div class="recommendation-filters">
+      <section class="recommendations" aria-label="Рекомендации">
+        <div class="tuning">
+          <button class="tune-button" data-action="toggle-tuning" aria-expanded="${state.tuneOpen}" aria-controls="rec-options">${uiIcon("tune",17)}<span>${state.timeMinutes === 120 && state.mood === "any" ? "Настроить подборку" : "Изменить подборку"}</span></button>
+          <button class="text-link" data-action="refresh-recs">${uiIcon("refresh",16)}Обновить</button>
+        </div>
+        <div id="rec-options" class="recommendation-filters" ${state.tuneOpen ? "" : "hidden"}>
           <label for="recommendation-time">Время</label>
           <select id="recommendation-time">${[[30, "До 30 минут"], [60, "До часа"], [120, "До 2 часов"], [240, "3 часа и больше"]].map(([value, name]) =>
             `<option value="${value}" ${state.timeMinutes === value ? "selected" : ""}>${name}</option>`
@@ -671,24 +717,25 @@ function renderHomeMarkup() {
         ${recsStatusMarkup()}
         ${featured ? `
           <article class="feature">
+            ${hasCover(featured) ? `<img class="feature-back" src="${cover(featured)}" alt="" aria-hidden="true">` : ""}
             <button type="button" class="feature-cover" data-action="detail" data-id="${esc(featured.id)}" aria-label="Подробнее о произведении «${esc(featured.title)}»">${coverPreview(featured)}</button>
             <div class="feature-content">
               <p class="feature-meta">${esc(metadata(featured))}</p>
-              <h3>${esc(featured.title)}</h3>
-              ${featured.reason || featured.description ? `<p class="feature-copy">${esc(featured.reason || featured.description)}</p>` : ""}
+              <h2>${esc(featured.title)}</h2>
+              ${featured.description || featured.reason ? `<p class="feature-copy">${esc(featured.description || featured.reason)}</p>` : ""}
               <div class="feature-actions">
-                <button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">Выбрать</button>
+                <button class="btn btn-primary" data-action="choose" data-id="${esc(featured.id)}">${uiIcon("play",17)}Выбрать</button>
                 <button class="btn" data-action="detail" data-id="${esc(featured.id)}">Подробнее</button>
               </div>
             </div>
           </article>` : `<div class="empty-state"><strong>Подходящих произведений нет</strong><p>Попробуй изменить время или настроение.</p></div>`}
-        ${otherRecs.length ? `<div class="recommendation-more"><h3>Ещё из медиатеки</h3>${horizontalCards(otherRecs)}</div>` : ""}
       </section>` : `<section class="empty-state first-shelf">
         <div class="empty-icon">${uiIcon("book", 27)}</div>
         <h2>Полка пока пуста</h2><p>Добавь фильм, книгу или другое произведение, чтобы собрать первую подборку.</p>
         <button class="btn btn-primary" data-action="add">${uiIcon("plus", 17)} Добавить произведение</button>
       </section>`}
-    ${started.length ? `<section class="section">${sectionHead("Продолжить", "go-progress")}${started.slice(0, 3).map(progressRow).join("")}</section>` : ""}
+    ${started.length ? `<section class="section resume">${sectionHead("Продолжить", "go-progress", "", "Все начатые")}${horizontalCards(started.slice(0, 10), progressRow)}</section>` : ""}
+    ${otherRecs.length ? `<section class="section"><h2 class="rail-title">Ещё из подборки</h2>${horizontalCards(otherRecs)}</section>` : ""}
     ${recent.length ? `<section class="section">${sectionHead("Недавно добавлено", "go-library", "", "Открыть полку")}${horizontalCards(recent)}</section>` : ""}
     ${state.seasonal?.active ? renderAdvent(state.seasonal) : ""}
   `;
@@ -766,7 +813,11 @@ function updateLibraryResults() {
   const target = document.getElementById("library-results");
   if (!target) return;
   const result = libraryResultsMarkup();
-  document.getElementById("library-count").textContent = `Найдено: ${result.count} из ${state.items.length}`;
+  document.getElementById("library-count").textContent = result.count === state.items.length
+    ? itemCount(result.count) : `Найдено: ${result.count} из ${state.items.length}`;
+  const count = Number(state.libraryType !== "all") + Number(state.libraryStatus !== "all") + Number(state.sort !== "added");
+  document.getElementById("filter-label").textContent = count ? `Фильтры · ${count}` : "Фильтры";
+  document.getElementById("filter-reset").disabled = !count && !state.query;
   target.innerHTML = result.html;
 }
 
@@ -777,20 +828,30 @@ function filterOptions(options, selected) {
 }
 
 function renderLibrary() {
+  try {
+    const savedView = localStorage.getItem("knigay.shelfView");
+    if (savedView === "list" || savedView === "grid") state.libraryView = savedView;
+  } catch { /* Local storage can be disabled. */ }
   view.innerHTML = `<header class="page-header"><div><h1 class="page-title">Моя полка</h1></div><button class="text-link" data-action="go-collections">Коллекции</button></header>
+  <div class="catalog-layout">
+    <div class="catalog-search">
   <div class="search-wrap">${uiIcon("search", 18)}<input id="library-search" class="search-input" type="search" aria-label="Поиск по полке" placeholder="Название, жанр или тег" value="${esc(state.query)}"></div>
-  <div class="library-filters">
+      <button class="btn filters-toggle" data-action="toggle-filters" aria-controls="filter-panel" aria-expanded="${state.filtersOpen}">${uiIcon("tune",17)}<span id="filter-label">Фильтры</span></button>
+    </div>
+  <aside id="filter-panel" class="library-filters" data-open="${state.filtersOpen}" aria-label="Фильтры полки">
+    <div class="filter-head"><strong>Фильтры</strong><button class="text-link" id="filter-reset" data-action="reset-options">Сбросить</button></div>
+
     <label>Тип<select id="type-select">${filterOptions(libraryTypes, state.libraryType)}</select></label>
     <label>Статус<select id="status-select">${filterOptions(libraryStatuses, state.libraryStatus)}</select></label>
     <label>Сортировка<select id="sort-select">${filterOptions([["added", "Сначала новые"], ["title", "По названию"], ["rating", "По оценке"]], state.sort)}</select></label>
-  </div>
+  </aside>
   <div class="library-result-head"><span id="library-count" role="status"></span>
     <div class="view-switch" role="group" aria-label="Вид полки">
       <button type="button" data-action="library-view" data-value="grid" aria-pressed="${state.libraryView !== "list"}" aria-label="Плитка" title="Плитка"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg></button>
       <button type="button" data-action="library-view" data-value="list" aria-pressed="${state.libraryView === "list"}" aria-label="Список" title="Список"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10"/></svg></button>
     </div>
   </div>
-  <div id="library-results"></div>`;
+  <div id="library-results"></div></div>`;
   updateLibraryResults();
 }
 
@@ -1401,6 +1462,10 @@ function restoreSettingFocus(button) {
 }
 
 function renderProfile() {
+  const expanded = new Set([...view.querySelectorAll(".preferences[open]")].map(d => d.dataset.key));
+  const previous = document.activeElement;
+  const restore = view.contains(previous) && previous.dataset.action
+    ? [previous.dataset.action, previous.dataset.value] : null;
   const scope = state.prefTypeScope || "all";
   const typeGenres = state.preferences.typeGenres || {};
   const scopePrefs = typeGenres[scope] || {};
@@ -1422,8 +1487,9 @@ function renderProfile() {
   ];
   const selected = scope === "all" ? state.preferences.favoriteGenres || [] : scopePrefs.liked || [];
   view.innerHTML = `<header class="page-header"><div><h1 class="page-title">Настройки</h1><p class="page-caption">${state.isDemo ? "Демонстрационная медиатека" : "Локальная медиатека"}</p></div></header>
-  <div class="settings-group"><h3>Оформление</h3><div class="setting-row"><label for="theme-select">Тема приложения</label><select id="theme-select">${filterOptions(Object.entries(themes), theme)}</select></div></div>
-  <div class="settings-group"><h3>Жанровые предпочтения</h3><div class="chip-row">${[
+  <div class="settings-group"><div class="setting-row"><label for="theme-select">Тема приложения</label><select id="theme-select">${filterOptions(Object.entries(themes), theme)}</select></div></div>
+  <details class="preferences" data-key="genres" ${expanded.has("genres") ? "open" : ""}><summary>Жанровые предпочтения</summary>
+  <div class="settings-group"><div class="chip-row">${[
     ["all", "Все типы"],
     ["book", "Книги"],
     ["movie", "Фильмы"],
@@ -1440,8 +1506,11 @@ function renderProfile() {
     .join("")}</div>
   <div class="pref-label">Любимые жанры</div><div class="chip-row pref-genres">${genres.map((g) => `<button class="chip ${selected.includes(g) ? "active" : ""}" data-action="genre-toggle" data-value="${esc(g)}" aria-pressed="${selected.includes(g)}">${esc(g)}</button>`).join("")}</div>
   <div class="pref-disliked"><div class="pref-label">Нежелательные жанры</div><div class="chip-row">${genres.map((g) => `<button class="chip ${(disliked || []).includes(g) ? "active" : ""}" data-action="dislike-genre-toggle" data-value="${esc(g)}" aria-pressed="${disliked.includes(g)}">${esc(g)}</button>`).join("")}</div></div>
-  <div class="section-sub pref-note">Выбранный сверху тип сохраняет вкусы отдельно: серьёзные книги и лёгкие комедии в кино не мешают друг другу. «Все типы» — общие настройки.</div></div>
-  <div class="settings-group"><h3>Веса факторов рекомендаций</h3><div class="form-grid">${[
+  <div class="section-sub pref-note">Настрой жанры отдельно для книг, кино и игр или выбери «Все типы» для всей полки.</div></div>
+  </details>
+  <details class="preferences" data-key="recs" ${expanded.has("recs") ? "open" : ""}><summary>Настройка подборки</summary>
+  <div class="settings-group"><h3>Рекомендации</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" aria-label="Учитывать время суток" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" aria-label="Событийные календари" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div><div class="setting-row"><div>История рекомендаций<small>Что предлагалось, по каким причинам и что ты решил</small></div><button class="btn btn-small" data-action="open-rec-history">Открыть</button></div></div>
+  <div class="settings-group"><h3>Что влияет на подборку</h3><div class="form-grid">${[
     ["genre", "Жанры"],
     ["history", "История"],
     ["time", "Время"],
@@ -1464,17 +1533,31 @@ function renderProfile() {
     )
     .join(
       "",
-    )}</div><div class="section-sub" style="margin-top:6px">Грубая настройка влияния факторов. Изменения применяются сразу.</div></div>
-  <div class="settings-group"><h3>Рекомендации</h3><div class="setting-row"><div>Учитывать время суток<small>Вечер, день, утро и ночь влияют на подборку</small></div><input class="switch" type="checkbox" aria-label="Учитывать время суток" data-setting="useTimeOfDay" ${state.preferences.useTimeOfDay !== false ? "checked" : ""}></div><div class="setting-row"><div>Событийные календари<small>Новый год, Хэллоуин, лето и личные события — по датам и библиотеке</small></div><input class="switch" type="checkbox" aria-label="Событийные календари" data-setting="seasonalCalendar" ${state.preferences.seasonalCalendar !== false ? "checked" : ""}></div><div class="setting-row"><div>История рекомендаций<small>Что предлагалось, по каким причинам и что ты решил</small></div><button class="btn btn-small" data-action="open-rec-history">Открыть</button></div></div>
-  <div class="settings-group"><h3>Теги</h3>${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${itemCount(tag.count)}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
-  <div class="settings-group"><h3>Статистика</h3><div class="setting-row"><div>Что ты смотрел и читал<small>Завершения, жанры, известное время, итог года</small></div><button class="btn btn-small" data-action="go-stats">Открыть</button></div></div>
-  <div class="settings-group" id="hidden-list"><h3>Скрытые из рекомендаций</h3><div class="section-sub">Загружаем…</div></div>
-  <div class="settings-group"><h3>Обновления</h3><div class="setting-row"><div>Проверить обновления<small>Новая версия скачивается, ставится сама, и приложение перезапустится</small></div><button class="btn btn-small" data-action="check-updates" id="check-updates-btn">Проверить</button></div><div class="section-sub" id="update-status" style="margin-top:5px">Обновления подписаны и проверяются автоматически</div></div>
-  <div class="settings-group"><h3>Данные</h3><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
+    )}</div><div class="section-sub" style="margin-top:6px">Изменения применяются сразу.</div></div>
+  </details>
+  <details class="preferences" data-key="hidden" ${expanded.has("hidden") ? "open" : ""}><summary>Скрытые из рекомендаций</summary>
+  <div class="settings-group" id="hidden-list"><div class="section-sub">Загружаем…</div></div>
+  </details>
+  <details class="preferences" data-key="tags" ${expanded.has("tags") ? "open" : ""}><summary>Теги</summary>
+  <div class="settings-group">${state.tags.length ? state.tags.map((tag) => `<div class="setting-row"><div>${esc(tag.name)}<small>${itemCount(tag.count)}</small></div><div class="detail-actions" style="margin:0;gap:5px"><button class="btn btn-small" data-action="rename-tag" data-value="${esc(tag.name)}">Переименовать</button><button class="btn btn-small btn-danger" data-action="delete-tag" data-value="${esc(tag.name)}">Удалить</button></div></div>`).join("") : '<div class="section-sub">Теги появятся, когда ты добавишь их произведениям. Теги можно создавать свободно в форме произведения.</div>'}<div class="section-sub" style="margin-top:7px">Переименование и удаление меняют тег во всех произведениях сразу.</div></div>
+  </details>
+  <details class="preferences" data-key="stats" ${expanded.has("stats") ? "open" : ""}><summary>Статистика</summary>
+  <div class="settings-group"><div class="setting-row"><div>Что ты смотрел и читал<small>Завершения, жанры, известное время, итог года</small></div><button class="btn btn-small" data-action="go-stats">Открыть</button></div></div>
+  </details>
+  <details class="preferences" data-key="data" ${expanded.has("data") ? "open" : ""}><summary>Данные</summary>
+  <div class="settings-group"><div class="setting-row" id="repair-covers-row" hidden><div>Обложки не восстановились<small>Файлов обложек нет на диске — скачаем заново из источников</small></div><button class="btn btn-small" data-action="repair-covers" id="repair-covers-btn">Восстановить</button></div><div class="setting-row"><div>Резервная копия<small>Экспортируй библиотеку и предпочтения в JSON</small></div><button class="btn btn-small" data-action="export">Экспорт</button></div><div class="setting-row"><div>Восстановить данные<small>Загрузить резервную копию KnigaY</small></div><button class="btn btn-small" data-action="import">Импорт</button></div><input id="backup-file" type="file" accept=".json,application/json" hidden></div>
+  </details>
+  <details class="preferences" data-key="updates" ${expanded.has("updates") ? "open" : ""}><summary>Обновления</summary>
+  <div class="settings-group"><div class="setting-row"><div>Проверить обновления<small>Новая версия скачивается, ставится сама, и приложение перезапустится</small></div><button class="btn btn-small" data-action="check-updates" id="check-updates-btn">Проверить</button></div><div class="section-sub" id="update-status" style="margin-top:5px">Обновления подписаны и проверяются автоматически</div></div>
+  </details>
   <p class="section-sub">Данные хранятся локально.</p>`;
   labelFields(view);
   updateRepairCoversRow();
   void loadHiddenList();
+  if (restore) {
+    [...view.querySelectorAll("[data-action]")].find(el =>
+      el.dataset.action === restore[0] && el.dataset.value === restore[1])?.focus({preventScroll:true});
+  }
 }
 
 // Скрытые из рекомендаций («не показывать повторно») с возможностью вернуть.
@@ -1484,7 +1567,7 @@ async function loadHiddenList() {
   try {
     const hidden = (await api.getHiddenItems()) || [];
     if (!hidden.length) {
-      box.innerHTML = `<h3>Скрытые из рекомендаций</h3><div class="section-sub">Скрытых записей нет. Скрыть можно из карточки произведения («Не показывать»).</div>`;
+      box.innerHTML = `<div class="section-sub">Скрытых записей нет. Скрыть можно из карточки произведения («Не показывать»).</div>`;
       return;
     }
     const rows = hidden
@@ -1495,9 +1578,9 @@ async function loadHiddenList() {
           : "";
       })
       .join("");
-    box.innerHTML = `<h3>Скрытые из рекомендаций</h3>${rows}`;
+    box.innerHTML = `${rows}`;
   } catch {
-    if (box.isConnected) box.innerHTML = '<h3>Скрытые из рекомендаций</h3><div class="section-sub">Не удалось загрузить список.</div>';
+    if (box.isConnected) box.innerHTML = '<div class="section-sub">Не удалось загрузить список.</div>';
   }
 }
 
@@ -1960,7 +2043,27 @@ async function handleClick(e) {
   const id = button.dataset.id;
   const item = id ? getItem(id) : null;
   try {
-    if (action === "retry") {
+    if (action === "rail-back" || action === "rail-next") {
+      const row = button.parentElement.querySelector(".horizontal-row");
+      const step = row.children[1] ? row.children[1].offsetLeft - row.children[0].offsetLeft : row.clientWidth;
+      const distance = step * Math.max(1, Math.floor(row.clientWidth / step));
+      row.scrollBy({left: action === "rail-back" ? -distance : distance,
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"});
+    } else if (action === "toggle-tuning") {
+      state.tuneOpen = !state.tuneOpen;
+      button.setAttribute("aria-expanded", String(state.tuneOpen));
+      document.getElementById("rec-options").hidden = !state.tuneOpen;
+    } else if (action === "toggle-filters") {
+      state.filtersOpen = !state.filtersOpen;
+      button.setAttribute("aria-expanded", String(state.filtersOpen));
+      document.getElementById("filter-panel").dataset.open = String(state.filtersOpen);
+    } else if (action === "reset-options") {
+      state.sort = "added";
+      state.libraryType = state.libraryStatus = "all";
+      state.query = "";
+      renderLibrary();
+      document.getElementById("library-search").focus();
+    } else if (action === "retry") {
       await init();
     } else if (action === "check-updates") {
       const status = document.getElementById("update-status");
@@ -2073,6 +2176,7 @@ async function handleClick(e) {
       document.getElementById("library-search")?.focus();
     } else if (action === "library-view") {
       state.libraryView = button.dataset.value;
+      try { localStorage.setItem("knigay.shelfView", state.libraryView); } catch { /* Session only */ }
       for (const option of view.querySelectorAll("[data-action='library-view']")) {
         option.setAttribute("aria-pressed", String(option === button));
       }
@@ -3118,7 +3222,7 @@ async function handleInput(e) {
   }
 }
 async function handleChange(e) {
-  // Веса факторов рекомендаций (Этап C): селекты «Ниже/Обычный/Выше».
+  // Что влияет на подборку (Этап C): селекты «Ниже/Обычный/Выше».
   const weightSelect = e.target.closest?.("[data-weight]");
   if (weightSelect) {
     const key = weightSelect.dataset.weight;
