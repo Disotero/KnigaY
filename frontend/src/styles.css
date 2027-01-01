@@ -205,6 +205,13 @@ img { display: block; max-width: 100%; }
 .section, .recommendations { margin: 0 0 24px; }
 .section:empty { display: none; }
 .section-head { margin: 0 0 10px; }
+.collection-section { padding: 20px 0; border-top: 1px solid var(--line); }
+.collection-section .section-head { align-items: center; gap: 8px; margin-bottom: 8px; }
+.collection-section .section-sub { max-width: 46ch; line-height: 1.5; }
+.collection-section .setting-row > div { min-width: 0; overflow-wrap: anywhere; }
+.collection-section .btn { flex: none; }
+.collection-section .section-head .btn { color: var(--accent-ink); border-color: var(--line); }
+.collection-section .section-head .btn:hover { border-color: var(--accent-ink); }
 .section-head h2, .empty-state h2 { font-size: 19px; line-height: 1.25; font-weight: 690; letter-spacing: -.015em; }
 .section-head .section-sub { margin-top: 3px; }
 .text-link { border: 0; background: transparent; color: var(--accent-ink); padding: 4px 0; font-size: 13px; font-weight: 650; }
@@ -315,8 +322,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent-ink); }
   background: var(--accent-soft);
   border-color: var(--accent-ink);
 }
-.library-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(103px, 100%), 1fr)); gap: 15px 10px; }
-@media (min-width: 600px) { .library-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); } }
+.library-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 14px; }
+@media (min-width: 600px) { .library-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
+.library-grid:not(.library-list) .poster-info,
+.horizontal-row .poster-info { flex: 1; grid-template-rows: 1fr auto auto; }
+.library-grid:not(.library-list) .poster-info { padding-top: 9px; }
+.poster-info { overflow-wrap: anywhere; }
 .library-grid.library-list { grid-template-columns: 1fr; gap: 0; }
 .library-list .poster-card { flex-direction: row; align-items: center; gap: 11px; border-radius: 0; border-bottom: 1px solid var(--line); padding: 7px 3px; }
 .library-list .poster-card:first-child { border-top: 1px solid var(--line); }

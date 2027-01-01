@@ -777,7 +777,7 @@ function filterOptions(options, selected) {
 }
 
 function renderLibrary() {
-  view.innerHTML = `<header class="page-header"><div><h1 class="page-title">Моя полка</h1><p class="page-caption">Фильмы, книги и другие произведения</p></div><button class="text-link" data-action="go-collections">Коллекции</button></header>
+  view.innerHTML = `<header class="page-header"><div><h1 class="page-title">Моя полка</h1></div><button class="text-link" data-action="go-collections">Коллекции</button></header>
   <div class="search-wrap">${uiIcon("search", 18)}<input id="library-search" class="search-input" type="search" aria-label="Поиск по полке" placeholder="Название, жанр или тег" value="${esc(state.query)}"></div>
   <div class="library-filters">
     <label>Тип<select id="type-select">${filterOptions(libraryTypes, state.libraryType)}</select></label>
@@ -982,11 +982,21 @@ function planEntryRow(plan, entry, index) {
 // ============================================================
 // Этап G + E: страница «Коллекции» (ручные + умные + франшизы)
 // ============================================================
+function collectionSection(id, title, action, label) {
+  return `<section class="collection-section" aria-labelledby="${id}-title">
+    <div class="section-head">
+      <h2 id="${id}-title">${esc(title)}</h2>
+      <button class="btn btn-small" data-action="${action}" aria-label="${esc(label)}">${uiIcon("plus", 15)}Создать</button>
+    </div>
+    <div id="${id}"><div class="loading" role="status">Загружаем…</div></div>
+  </section>`;
+}
+
 async function renderCollections() {
-  view.innerHTML = `<div class="page-header"><div><h1 class="page-title">Коллекции</h1><div class="page-caption">Подборки из твоей медиатеки</div></div><button class="btn" data-action="manage-collections">Управлять</button></div>
-  <section class="section">${sectionHead("Мои коллекции", "new-collection", "", "Создать")}<div id="collections-list"><div class="loading" role="status">Загружаем…</div></div></section>
-  <section class="section">${sectionHead("Умные коллекции", "", "Сохранённые фильтры обновляются сами")}<div id="smart-list"><div class="loading" role="status">Загружаем…</div></div></section>
-  <section class="section">${sectionHead("Франшизы", "", "Серии, циклы и вселенные")}<div id="franchise-list"><div class="loading" role="status">Загружаем…</div></div></section>`;
+  view.innerHTML = `<header class="page-header"><h1 class="page-title">Коллекции</h1><button class="text-link" data-action="manage-collections">Управлять</button></header>
+  ${collectionSection("collections-list", "Мои коллекции", "new-collection", "Создать коллекцию")}
+  ${collectionSection("smart-list", "Умные коллекции", "smart-create", "Создать умную коллекцию")}
+  ${collectionSection("franchise-list", "Франшизы", "franchise-create", "Создать франшизу")}`;
   try {
     const collections = (await api.listCollections()) || [];
     state.collections = collections;
@@ -999,7 +1009,7 @@ async function renderCollections() {
                 `<div class="setting-row"><div>${esc(c.name)}<small>${itemCount(c.itemCount)}${c.description ? " · " + esc(c.description) : ""}</small></div><button class="btn btn-small" data-action="open-collection" data-id="${esc(c.id)}">Открыть</button></div>`,
             )
             .join("")
-        : `<div class="section-sub">Коллекций пока нет.</div>`;
+        : `<div class="section-sub">Соберите избранные книги, фильмы и игры в одну подборку.</div>`;
     }
   } catch (err) {
     const box = document.getElementById("collections-list");
@@ -1011,8 +1021,7 @@ async function renderCollections() {
     state.smartCollections = smart;
     const box = document.getElementById("smart-list");
     if (box) {
-      box.innerHTML = `${smart.length ? smart.map(smartCollectionRow).join("") : `<div class="section-sub">Умных коллекций пока нет.</div>`}
-      <button class="btn btn-small" data-action="smart-create" style="margin-top:8px">Новая умная коллекция</button>`;
+      box.innerHTML = smart.length ? smart.map(smartCollectionRow).join("") : `<div class="section-sub">Задайте фильтры, и подходящие произведения попадут сюда автоматически.</div>`;
     }
   } catch (err) {
     const box = document.getElementById("smart-list");
@@ -1024,8 +1033,7 @@ async function renderCollections() {
     state.franchises = franchises;
     const box = document.getElementById("franchise-list");
     if (box) {
-      box.innerHTML = `${franchises.length ? franchises.map(franchiseRow).join("") : `<div class="section-sub">Франшиз пока нет.</div>`}
-      <button class="btn btn-small" data-action="franchise-create" style="margin-top:8px">Новая франшиза</button>`;
+      box.innerHTML = franchises.length ? franchises.map(franchiseRow).join("") : `<div class="section-sub">Объедините части одной серии и задайте их порядок.</div>`;
     }
   } catch (err) {
     const box = document.getElementById("franchise-list");
